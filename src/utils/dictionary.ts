@@ -1,0 +1,135 @@
+import type { AiDefinition, DictionaryEntry } from '../types'
+import type { AiSettings } from '../services/settings'
+import { fetchAiExplanation } from '../services/ai'
+import { firstWordOf } from './text'
+
+export { parseAiExplanationText } from '../services/ai'
+
+interface ApiMeaning {
+  partOfSpeech: string
+  definitions: { definition: string; example?: string }[]
+}
+
+interface ApiResponse {
+  word: string
+  phonetic?: string
+  meanings: ApiMeaning[]
+}
+
+const CACHE_KEY = 'bookreader_dict_cache_v1'
+const CACHE_LIMIT = 200
+
+function readCache(): Record<string, DictionaryEntry> {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY)
+    return raw ? (JSON.parse(raw) as Record<string, DictionaryEntry>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeToCache(word: string, entry: DictionaryEntry): void {
+  try {
+    const cache = readCache()
+    cache[word] = entry
+    const keys = Object.keys(cache)
+    if (keys.length > CACHE_LIMIT) {
+      for (const key of keys.slice(0, keys.length - CACHE_LIMIT)) delete cache[key]
+    }
+    localStorage.setItem(CACHE_KEY, JSON.stringify(cache))
+  } catch {
+    // Cache is best-effort.
+  }
+}
+
+export async function lookupWord(word: string): Promise<DictionaryEntry | null> {
+  const cleaned = firstWordOf(word).toLowerCase()
+  if (!cleaned) return null
+
+  const cached = readCache()[cleaned]
+  if (cached) return cached
+
+  try {
+    const response = await fetch(
+      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleaned)}`,
+    )
+    if (!response.ok) return null
+
+    const data = (await response.json()) as ApiResponse[]
+    const entry = data[0]
+    if (!entry) return null
+
+    const result: DictionaryEntry = {
+      word: entry.word,
+      phonetic: entry.phonetic,
+      meanings: entry.meanings.slice(0, 3).map((meaning) => {
+        const example = meaning.definitions.find((d) => d.example)?.example
+        return {
+          partOfSpeech: meaning.partOfSpeech,
+          definitions: meaning.definitions.slice(0, 2).map((d) => ({
+            definition: d.definition,
+            example: d.example,
+          })),
+          ...(example ? { example } : {}),
+        }
+      }),
+    }
+    writeToCache(cleaned, result)
+    return result
+  } catch {
+    return null
+  }
+}
+
+export function generateAiExplanation(entry: DictionaryEntry): AiDefinition {
+  const parts: string[] = []
+
+  for (const meaning of entry.meanings) {
+    const defs = meaning.definitions
+    if (defs.length === 0) continue
+    parts.push(
+      `${meaning.partOfSpeech}: ${defs.map((d) => d.definition).join('; ')}${meaning.example ? ` (e.g., "${meaning.example}")` : ''}`,
+    )
+  }
+
+  const explanation =
+    parts.length > 0
+      ? `The word "${entry.word}" ${parts.join('. ')}.`
+      : `The word "${entry.word}" is recognized but has limited dictionary entries.`
+
+  const simpleMeaning =
+    entry.meanings[0]?.definitions[0]?.definition ?? 'No definition available'
+  const exampleSentence =
+    entry.meanings.find((m) => m.example)?.example ??
+    entry.meanings.flatMap((m) => m.definitions.map((d) => d.example)).find(Boolean)
+
+  return {
+    word: entry.word,
+    explanation,
+    simpleMeaning: simpleMeaning || 'No definition available',
+    exampleSentence: exampleSentence ?? undefined,
+  }
+}
+
+/**
+ * Looks up a word: tries the configured AI provider first (with sentence
+ * context), and always falls back to the free dictionary explanation.
+ */
+export async function lookupWordWithAi(
+  word: string,
+  contextSentence: string | undefined,
+  aiSettings?: AiSettings,
+): Promise<AiDefinition | null> {
+  const cleaned = firstWordOf(word).toLowerCase()
+  if (!cleaned) return null
+
+  const entry = await lookupWord(cleaned)
+
+  if (aiSettings && aiSettings.provider !== 'dictionary') {
+    const aiResult = await fetchAiExplanation(cleaned, contextSentence, entry, aiSettings)
+    if (aiResult) return aiResult
+  }
+
+  if (!entry) return null
+  return generateAiExplanation(entry)
+}

@@ -1,0 +1,25 @@
+# Security + caching headers (Cloudflare Pages / Netlify compatible)
+# CSP notes:
+#  - worker-src 'self' blob:  pdf.js worker
+#  - img-src https:           book covers from Google Books / Open Library
+#  - connect-src              catalog APIs, AI providers, download sources,
+#                             and local AI endpoints (Ollama etc. on localhost)
+#  - style-src 'unsafe-inline' is required for React inline style attributes
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://gutendex.com https://api.dictionaryapi.dev https://openlibrary.org https://covers.openlibrary.org https://standardebooks.org https://www.gutenberg.org https://gutenberg.pglaf.org https://proxy.corsfix.com https://api.allorigins.win https://api.codetabs.com https://corsproxy.io https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/sw.js
+  Cache-Control: no-cache
+
+/manifest.webmanifest
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache

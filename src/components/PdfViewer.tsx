@@ -1,0 +1,1056 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, MouseEvent } from 'react'
+import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist'
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import type { Highlight, HighlightColor, HighlightRect } from '../types'
+import { HIGHLIGHT_COLORS } from '../types'
+import { HighlightToolbar } from './HighlightToolbar'
+import { CloseIcon } from './icons'
+import { extractSentenceContext, firstWordOf } from '../utils/text'
+import { toNormalizedRects } from '../utils/rects'
+import 'pdfjs-dist/web/pdf_viewer.css'
+
+GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url,
+).toString()
+
+interface PdfViewerProps {
+  pdfBlob: Blob
+  bookId: string
+  page: number
+  highlights: Highlight[]
+  onPageChange: (page: number) => void
+  onAddHighlight: (highlight: Omit<Highlight, 'id' | 'createdAt'>) => void
+  onDefineWord: (word: string, contextSentence: string, position: { x: number; y: number }) => void
+  onAddNoteFromSelection: (text: string, page: number) => void
+  onDeleteHighlight: (highlightId: string) => void
+  onUpdateHighlightColor: (highlightId: string, color: HighlightColor) => void
+  defaultColor?: HighlightColor
+  initialZoom?: number
+}
+
+interface SelectionState {
+  text: string
+  rects: HighlightRect[]
+  page: number
+  toolbarPos: { x: number; y: number }
+}
+
+type ReaderMode = 'single' | 'continuous'
+
+const EMPTY_HIGHLIGHTS: Highlight[] = []
+
+interface EditingHighlight {
+  highlight: Highlight
+  position: { x: number; y: number }
+}
+
+interface TocItem {
+  title: string
+  page: number
+  depth: number
+}
+
+type FitMode = 'custom' | 'fitWidth' | 'fitPage'
+type DrawerPanel = 'toc' | 'thumbs' | null
+
+const HIGHLIGHT_COLORS_RGBA: Record<HighlightColor, string> = {
+  yellow: 'rgba(255, 213, 64, 0.5)',
+  green: 'rgba(127, 176, 105, 0.48)',
+  blue: 'rgba(94, 168, 211, 0.48)',
+  pink: 'rgba(239, 143, 181, 0.48)',
+}
+
+const MIN_SCALE = 0.4
+const MAX_SCALE = 3
+
+function clampScale(value: number): number {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, value))
+}
+
+interface RawOutlineNode {
+  title: string
+  dest: unknown
+  items?: RawOutlineNode[]
+}
+
+async function resolveOutlinePage(doc: PDFDocumentProxy, rawDest: unknown): Promise<number | null> {
+  try {
+    let dest: unknown = rawDest
+    if (typeof dest === 'string') dest = await doc.getDestination(dest)
+    if (!Array.isArray(dest) || dest.length === 0) return null
+    const ref = dest[0]
+    if (typeof ref === 'number') return ref + 1
+    if (ref && typeof ref === 'object') {
+      const pageIndex = await doc.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0])
+      return pageIndex + 1
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function flattenOutline(
+  doc: PDFDocumentProxy,
+  nodes: RawOutlineNode[],
+  depth: number,
+  out: TocItem[],
+): Promise<void> {
+  for (const node of nodes) {
+    const page = await resolveOutlinePage(doc, node.dest)
+    if (page !== null) out.push({ title: node.title, page, depth })
+    if (node.items && node.items.length > 0) {
+      await flattenOutline(doc, node.items, depth + 1, out)
+    }
+  }
+}
+
+function PageThumb({
+  doc,
+  pageNumber,
+  active,
+  onClick,
+}: {
+  doc: PDFDocumentProxy
+  pageNumber: number
+  active: boolean
+  onClick: (page: number) => void
+}) {
+  const wrapRef = useRef<HTMLButtonElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [visible, setVisible] = useState(false)
+
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisible(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!visible) return
+    let cancelled = false
+    let task: RenderTask | null = null
+    ;(async () => {
+      try {
+        const page = await doc.getPage(pageNumber)
+        if (cancelled) return
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const base = page.getViewport({ scale: 1 })
+        const viewport = page.getViewport({ scale: 160 / base.width })
+        canvas.width = Math.ceil(viewport.width)
+        canvas.height = Math.ceil(viewport.height)
+        const context = canvas.getContext('2d')
+        if (!context) return
+        task = page.render({ canvasContext: context, viewport, canvas })
+        await task.promise
+      } catch {
+        // Thumbnails are decorative; ignore individual failures.
+      }
+    })()
+    return () => {
+      cancelled = true
+      task?.cancel()
+    }
+  }, [doc, pageNumber, visible])
+
+  return (
+    <button
+      ref={wrapRef}
+      type="button"
+      className={`page-thumb ${active ? 'active' : ''}`}
+      onClick={() => onClick(pageNumber)}
+    >
+      <canvas ref={canvasRef} className="page-thumb-canvas" />
+      <span className="page-thumb-label">{pageNumber}</span>
+    </button>
+  )
+}
+
+/**
+ * One page in continuous-scroll mode. Renders lazily when it approaches the
+ * viewport (IntersectionObserver rooted at the scroll container), keeping
+ * large books smooth; once rendered it stays rendered.
+ */
+function ContinuousPageView({
+  doc,
+  pageNumber,
+  scale,
+  assumedPtSize,
+  pageHighlightsList,
+  defaultColor,
+  scrollRootRef,
+  onTextExtracted,
+  onPageMouseUp,
+  onPageDoubleClick,
+  onHighlightClick,
+}: {
+  doc: PDFDocumentProxy
+  pageNumber: number
+  scale: number
+  assumedPtSize: { width: number; height: number }
+  pageHighlightsList: Highlight[]
+  defaultColor: HighlightColor
+  scrollRootRef: { current: HTMLDivElement | null }
+  onTextExtracted: (page: number, text: string) => void
+  onPageMouseUp: (page: number, container: HTMLElement) => void
+  onPageDoubleClick: (page: number, target: Element) => void
+  onHighlightClick: (event: MouseEvent, highlight: Highlight) => void
+}) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const textLayerRef = useRef<HTMLDivElement>(null)
+  const renderTaskRef = useRef<RenderTask | null>(null)
+  const [inView, setInView] = useState(false)
+  const [actualSize, setActualSize] = useState<{ width: number; height: number } | null>(null)
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setInView(true)
+          observer.disconnect()
+        }
+      },
+      { root: scrollRootRef.current, rootMargin: '800px 0px', threshold: 0 },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [scrollRootRef])
+
+  useEffect(() => {
+    if (!inView) return
+    let cancelled = false
+    let task: RenderTask | null = null
+    ;(async () => {
+      try {
+        const pdfPage = await doc.getPage(pageNumber)
+        if (cancelled) return
+        const canvas = canvasRef.current
+        const textLayer = textLayerRef.current
+        const context = canvas?.getContext('2d')
+        if (!canvas || !textLayer || !context) return
+
+        const viewport = pdfPage.getViewport({ scale })
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        setActualSize((prev) =>
+          prev?.width === viewport.width && prev?.height === viewport.height
+            ? prev
+            : { width: viewport.width, height: viewport.height },
+        )
+
+        textLayer.innerHTML = ''
+        textLayer.className = 'textLayer custom-text-layer'
+        textLayer.style.width = `${viewport.width}px`
+        textLayer.style.height = `${viewport.height}px`
+
+        task = pdfPage.render({ canvasContext: context, viewport, canvas })
+        renderTaskRef.current = task
+        await task.promise
+        if (cancelled) return
+
+        const textContent = await pdfPage.getTextContent()
+        onTextExtracted(
+          pageNumber,
+          textContent.items.map((item) => ('str' in item ? item.str : '')).join(' '),
+        )
+        textLayer.style.setProperty('--total-scale-factor', String(scale))
+        textLayer.style.setProperty('--scale-round-x', '1px')
+        textLayer.style.setProperty('--scale-round-y', '1px')
+        const textLayerInstance = new TextLayer({
+          textContentSource: textContent,
+          container: textLayer,
+          viewport,
+        })
+        await textLayerInstance.render()
+      } catch {
+        // Rendering was cancelled (zoom/doc changed) — ignore.
+      }
+    })()
+    return () => {
+      cancelled = true
+      task?.cancel()
+    }
+  }, [doc, pageNumber, scale, inView, onTextExtracted])
+
+  const width = actualSize?.width ?? (assumedPtSize.width > 0 ? assumedPtSize.width * scale : undefined)
+  const height =
+    actualSize?.height ?? (assumedPtSize.height > 0 ? assumedPtSize.height * scale : undefined)
+
+  return (
+    <div
+      ref={containerRef}
+      className="page-container continuous-page"
+      data-pdf-page={pageNumber}
+      style={{ width, height }}
+      onMouseUp={() => {
+        if (containerRef.current) onPageMouseUp(pageNumber, containerRef.current)
+      }}
+      onDoubleClick={(e) => onPageDoubleClick(pageNumber, e.target as Element)}
+    >
+      <canvas ref={canvasRef} className="pdf-canvas" />
+      <div ref={textLayerRef} className="text-layer custom-text-layer" />
+      <div className="highlight-layer">
+        {pageHighlightsList.flatMap((highlight) =>
+          highlight.rects.map((rect, i) => (
+            <div
+              key={`${highlight.id}-${i}`}
+              className="highlight-rect"
+              title={`${highlight.text} — click to edit`}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.width * 100}%`,
+                height: `${rect.height * 100}%`,
+                backgroundColor: HIGHLIGHT_COLORS_RGBA[highlight.color || defaultColor],
+              }}
+              onMouseUp={(e) => e.stopPropagation()}
+              onClick={(e) => onHighlightClick(e, highlight)}
+            />
+          )),
+        )}
+      </div>
+      {!actualSize && <div className="continuous-page-loading">{pageNumber}</div>}
+    </div>
+  )
+}
+
+export default function PdfViewer({
+  pdfBlob,
+  bookId,
+  page,
+  highlights,
+  onPageChange,
+  onAddHighlight,
+  onDefineWord,
+  onDeleteHighlight,
+  onUpdateHighlightColor,
+  defaultColor = 'yellow',
+  initialZoom = 1.4,
+}: PdfViewerProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const textLayerRef = useRef<HTMLDivElement>(null)
+  const pageContainerRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const renderTaskRef = useRef<RenderTask | null>(null)
+  const pageTextRef = useRef('')
+
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
+  const [totalPages, setTotalPages] = useState(0)
+  const [toc, setToc] = useState<TocItem[]>([])
+  const [customScale, setCustomScale] = useState(initialZoom)
+  const [fitMode, setFitMode] = useState<FitMode>('custom')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [selection, setSelection] = useState<SelectionState | null>(null)
+  const [editing, setEditing] = useState<EditingHighlight | null>(null)
+  const [pageSize, setPageSize] = useState({ width: 0, height: 0 })
+  const [pagePtSize, setPagePtSize] = useState({ width: 0, height: 0 })
+  const [assumedPtSize, setAssumedPtSize] = useState({ width: 0, height: 0 })
+  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 })
+  // The pages list (thumbnails) is shown by default while reading — the
+  // in-reader book list was removed in favour of My Shelf.
+  const [drawer, setDrawer] = useState<DrawerPanel>('thumbs')
+  const [readerMode, setReaderMode] = useState<ReaderMode>('continuous')
+  const lastSyncedPageRef = useRef(0)
+  const continuousScrollRafRef = useRef<number | undefined>(undefined)
+  const pageTextsRef = useRef(new Map<number, string>())
+  const onTextExtracted = useCallback((pageNum: number, text: string) => {
+    pageTextsRef.current.set(pageNum, text)
+  }, [])
+  const highlightsByPage = useMemo(() => {
+    const map = new Map<number, Highlight[]>()
+    for (const highlight of highlights) {
+      const list = map.get(highlight.page)
+      if (list) list.push(highlight)
+      else map.set(highlight.page, [highlight])
+    }
+    return map
+  }, [highlights])
+
+  // Reset per-book state when the underlying file changes. Adjusting state
+  // during render is the React-endorsed alternative to a syncing effect.
+  const [prevBlob, setPrevBlob] = useState(pdfBlob)
+  if (prevBlob !== pdfBlob) {
+    setPrevBlob(pdfBlob)
+    setLoading(true)
+    setError(null)
+    setPdfDoc(null)
+    setTotalPages(0)
+    setToc([])
+    setSelection(null)
+    setEditing(null)
+    setDrawer(null)
+    setAssumedPtSize({ width: 0, height: 0 })
+  }
+
+  const [prevInitialZoom, setPrevInitialZoom] = useState(initialZoom)
+  if (prevInitialZoom !== initialZoom) {
+    setPrevInitialZoom(initialZoom)
+    setFitMode('custom')
+    setCustomScale(initialZoom)
+  }
+
+  // Effective scale: derived from fit mode + container size during render.
+  // In continuous mode "fit page" behaves as fit-width (pages stack vertically).
+  const fitBaseSize = pagePtSize.width > 0 ? pagePtSize : assumedPtSize
+  const fitScale =
+    fitBaseSize.width > 0 && containerSize.width > 0
+      ? clampScale(
+          fitMode === 'fitWidth' || readerMode === 'continuous'
+            ? Math.max(200, containerSize.width - 48) / fitBaseSize.width
+            : Math.min(
+                Math.max(200, containerSize.width - 48) / fitBaseSize.width,
+                Math.max(200, containerSize.height - 48) / fitBaseSize.height,
+              ),
+        )
+      : null
+  const scale = fitMode === 'custom' ? customScale : (fitScale ?? customScale)
+
+  /* ------------------------------ Load PDF ------------------------------ */
+  useEffect(() => {
+    let cancelled = false
+    let doc: PDFDocumentProxy | null = null
+
+    pageTextsRef.current.clear()
+
+    ;(async () => {
+      try {
+        const data = await pdfBlob.arrayBuffer()
+        doc = await getDocument({ data }).promise
+        if (cancelled) {
+          await doc.destroy().catch(() => undefined)
+          return
+        }
+        setPdfDoc(doc)
+        setTotalPages(doc.numPages)
+        // Avoid building thousands of thumbnail buttons for huge books.
+        if (doc.numPages > 400) setDrawer(null)
+        try {
+          const firstPage = await doc.getPage(1)
+          const base = firstPage.getViewport({ scale: 1 })
+          if (!cancelled) setAssumedPtSize({ width: base.width, height: base.height })
+        } catch {
+          // Placeholder sizing is best-effort.
+        }
+        try {
+          const outline = (await doc.getOutline()) as RawOutlineNode[] | null
+          if (!cancelled && outline && outline.length > 0) {
+            const flat: TocItem[] = []
+            await flattenOutline(doc, outline, 0, flat)
+            if (!cancelled) setToc(flat)
+          }
+        } catch {
+          // Outline is optional.
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setTotalPages(0)
+          setError(err instanceof Error ? err.message : 'Failed to load PDF')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      if (doc) void doc.destroy().catch(() => undefined)
+    }
+  }, [pdfBlob])
+
+  /* --------------------------- Container size --------------------------- */
+  useEffect(() => {
+    const scrollEl = scrollRef.current
+    if (!scrollEl) return
+    const update = () => setContainerSize({ width: scrollEl.clientWidth, height: scrollEl.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(scrollEl)
+    return () => observer.disconnect()
+  }, [drawer, readerMode])
+
+  /* ------------------------------ Zoom/fit ------------------------------ */
+  const zoomBy = useCallback(
+    (delta: number) => {
+      setFitMode('custom')
+      setCustomScale(clampScale(Math.round((scale + delta) * 10) / 10))
+    },
+    [scale],
+  )
+
+  /* ------------------------------ Rendering ------------------------------ */
+  const renderPage = useCallback(async () => {
+    if (!pdfDoc || !canvasRef.current || !textLayerRef.current) return
+    if (renderTaskRef.current) renderTaskRef.current.cancel()
+
+    try {
+      const pdfPage = await pdfDoc.getPage(page)
+      const viewport = pdfPage.getViewport({ scale })
+      const baseViewport = pdfPage.getViewport({ scale: 1 })
+      setPagePtSize((prev) =>
+        prev.width === baseViewport.width && prev.height === baseViewport.height
+          ? prev
+          : { width: baseViewport.width, height: baseViewport.height },
+      )
+
+      const canvas = canvasRef.current
+      const textLayer = textLayerRef.current
+      const context = canvas.getContext('2d')
+      if (!context) return
+
+      canvas.width = viewport.width
+      canvas.height = viewport.height
+      setPageSize({ width: viewport.width, height: viewport.height })
+
+      textLayer.innerHTML = ''
+      textLayer.className = 'textLayer custom-text-layer'
+      textLayer.style.width = `${viewport.width}px`
+      textLayer.style.height = `${viewport.height}px`
+
+      const renderTask = pdfPage.render({ canvasContext: context, viewport, canvas })
+      renderTaskRef.current = renderTask
+      await renderTask.promise
+
+      const textContent = await pdfPage.getTextContent()
+      pageTextRef.current = textContent.items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join(' ')
+      // pdf.js v5 sizes text-layer spans via --total-scale-factor (set by the
+      // full viewer on .page elements). Without it, span font sizes are
+      // invalid and selection boxes drift away from the rendered glyphs.
+      textLayer.style.setProperty('--total-scale-factor', String(scale))
+      textLayer.style.setProperty('--scale-round-x', '1px')
+      textLayer.style.setProperty('--scale-round-y', '1px')
+      const textLayerInstance = new TextLayer({
+        textContentSource: textContent,
+        container: textLayer,
+        viewport,
+      })
+      await textLayerInstance.render()
+    } catch {
+      // Rendering was cancelled (page/scale changed) or failed mid-flight.
+    }
+  }, [pdfDoc, page, scale])
+
+  useEffect(() => {
+    if (!pdfDoc) return
+    // Render after paint so the canvas/text-layer refs have final layout.
+    const frame = requestAnimationFrame(() => {
+      void renderPage()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pdfDoc, renderPage])
+
+  /* ------------------------------ Selection ------------------------------ */
+  function getSelectionRects(container: HTMLElement): HighlightRect[] {
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed) return []
+
+    const range = sel.getRangeAt(0)
+    const containerRect = container.getBoundingClientRect()
+    return toNormalizedRects(Array.from(range.getClientRects()), containerRect)
+  }
+
+  function handleSelectionMouseUp(selectedPage: number, container: HTMLElement) {
+    const sel = window.getSelection()
+    const text = sel?.toString().trim() ?? ''
+    if (!sel || !text) {
+      setSelection(null)
+      return
+    }
+
+    const rects = getSelectionRects(container)
+    if (rects.length === 0) {
+      setSelection(null)
+      return
+    }
+
+    const rangeRect = sel.getRangeAt(0).getBoundingClientRect()
+    const centerX = rangeRect.left + rangeRect.width / 2
+    setSelection({
+      text,
+      rects,
+      page: selectedPage,
+      toolbarPos: {
+        x: Math.max(130, Math.min(centerX, window.innerWidth - 130)),
+        y: Math.max(70, rangeRect.top - 8),
+      },
+    })
+  }
+
+  function handleMouseUp() {
+    if (pageContainerRef.current) handleSelectionMouseUp(page, pageContainerRef.current)
+  }
+
+  function handleHighlight(color: HighlightColor) {
+    if (!selection) return
+    onAddHighlight({
+      bookId,
+      page: selection.page,
+      text: selection.text,
+      color,
+      rects: selection.rects,
+    })
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+  }
+
+  /**
+   * Double-click: look up the word immediately and clear the native
+   * selection (its translucent wash is what makes the word look blurred).
+   */
+  function handleDoubleClick(selectedPage: number, target: Element) {
+    if (target.closest('.highlight-rect')) return
+    const sel = window.getSelection()
+    const text = sel?.toString().trim() ?? ''
+    if (!sel || !text || sel.isCollapsed) return
+
+    const rangeRect = sel.getRangeAt(0).getBoundingClientRect()
+    const pageText =
+      readerMode === 'continuous'
+        ? (pageTextsRef.current.get(selectedPage) ?? '')
+        : pageTextRef.current
+    const context = extractSentenceContext(pageText, text)
+    const centerX = rangeRect.left + rangeRect.width / 2
+
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+    onDefineWord(firstWordOf(text), context, {
+      x: Math.max(130, Math.min(centerX, window.innerWidth - 130)),
+      y: Math.max(70, rangeRect.top - 8),
+    })
+  }
+
+  function handleHighlightClick(event: MouseEvent, highlight: Highlight) {
+    event.stopPropagation()
+    setSelection(null)
+    setEditing({
+      highlight,
+      position: {
+        x: Math.max(110, Math.min(event.clientX, window.innerWidth - 110)),
+        y: Math.max(70, event.clientY - 10),
+      },
+    })
+  }
+
+  /* ------------------------------ Navigation ------------------------------ */
+  const scrollToPageElement = useCallback((targetPage: number) => {
+    scrollRef.current
+      ?.querySelector<HTMLElement>(`[data-pdf-page="${targetPage}"]`)
+      ?.scrollIntoView({ block: 'start' })
+  }, [])
+
+  /** TOC/thumbnail jumps: change page and (in continuous mode) scroll to it. */
+  function handleJumpToPage(targetPage: number) {
+    onPageChange(targetPage)
+    if (readerMode === 'continuous') {
+      lastSyncedPageRef.current = targetPage
+      requestAnimationFrame(() => scrollToPageElement(targetPage))
+    }
+  }
+
+  function handleModeChange(nextMode: ReaderMode) {
+    setReaderMode(nextMode)
+    if (nextMode === 'continuous') {
+      setFitMode((prev) => (prev === 'fitPage' ? 'fitWidth' : prev))
+      lastSyncedPageRef.current = page
+      requestAnimationFrame(() => scrollToPageElement(page))
+    }
+  }
+
+  function handleContinuousScroll() {
+    if (continuousScrollRafRef.current !== undefined) return
+    continuousScrollRafRef.current = requestAnimationFrame(() => {
+      continuousScrollRafRef.current = undefined
+      const container = scrollRef.current
+      if (!container) return
+      const containerTop = container.getBoundingClientRect().top
+      let current = 1
+      container.querySelectorAll<HTMLElement>('[data-pdf-page]').forEach((el) => {
+        if (el.getBoundingClientRect().top <= containerTop + 140) {
+          current = Number(el.dataset.pdfPage ?? 1)
+        }
+      })
+      if (current !== lastSyncedPageRef.current) {
+        // Mark as synced first so the page-prop effect below doesn't fight
+        // the user's own scrolling by re-scrolling to the same page.
+        lastSyncedPageRef.current = current
+        onPageChange(current)
+      }
+    })
+  }
+
+  useEffect(() => {
+    return () => {
+      if (continuousScrollRafRef.current !== undefined) {
+        cancelAnimationFrame(continuousScrollRafRef.current)
+      }
+    }
+  }, [])
+
+  // External page changes (panel jumps, page-jump box, prev/next, initial
+  // load) scroll the continuous view to that page. Scroll-driven changes
+  // update lastSyncedPageRef first (see handleContinuousScroll).
+  useEffect(() => {
+    if (readerMode !== 'continuous' || !pdfDoc) return
+    if (page === lastSyncedPageRef.current) return
+    lastSyncedPageRef.current = page
+    const frame = requestAnimationFrame(() => scrollToPageElement(page))
+    return () => cancelAnimationFrame(frame)
+  }, [readerMode, pdfDoc, page, scrollToPageElement])
+
+  function submitPageJump(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const input = event.currentTarget.elements.namedItem('page') as HTMLInputElement | null
+    const target = parseInt(input?.value ?? '', 10)
+    if (!Number.isNaN(target) && totalPages > 0) {
+      onPageChange(Math.max(1, Math.min(target, totalPages)))
+    }
+  }
+
+  const goPrev = useCallback(() => {
+    if (page > 1) onPageChange(page - 1)
+  }, [page, onPageChange])
+
+  const goNext = useCallback(() => {
+    if (totalPages > 0 && page < totalPages) onPageChange(page + 1)
+  }, [page, totalPages, onPageChange])
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null
+      if (target && target.closest('input, textarea, select, [contenteditable]')) return
+
+      if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '=')) {
+        e.preventDefault()
+        zoomBy(0.2)
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+        e.preventDefault()
+        zoomBy(-0.2)
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+        e.preventDefault()
+        setFitMode('custom')
+        setCustomScale(initialZoom)
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        goPrev()
+      } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        goNext()
+      } else if (e.key === 'Escape') {
+        setEditing(null)
+        setSelection(null)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [goPrev, goNext, zoomBy, initialZoom])
+
+  const pageHighlights = highlightsByPage.get(page) ?? EMPTY_HIGHLIGHTS
+  const progress = totalPages > 0 ? Math.round((page / totalPages) * 100) : 0
+  // In single-page mode the editor only shows on its page; in continuous
+  // mode any visible page's highlight can be edited where it was clicked.
+  const activeEditing =
+    editing && (readerMode === 'continuous' || editing.highlight.page === page) ? editing : null
+
+  if (loading) {
+    return (
+      <div className="pdf-viewer pdf-viewer--loading" role="status">
+        <div className="loading-spinner" aria-hidden="true" />
+        <p>Loading PDF…</p>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="pdf-viewer pdf-viewer--error" role="alert">
+        <div className="error-icon" aria-hidden="true">⚠</div>
+        <p>Error loading PDF</p>
+        <p className="error-message">{error}</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="pdf-viewer">
+      <div className="pdf-toolbar">
+        <div className="page-controls">
+          <button
+            type="button"
+            className={`btn btn-sm ${drawer === 'toc' ? 'btn-active' : ''}`}
+            onClick={() => setDrawer(drawer === 'toc' ? null : 'toc')}
+            title="Table of contents"
+            aria-pressed={drawer === 'toc'}
+            aria-label="Toggle table of contents"
+          >
+            <span aria-hidden="true">☰</span> Contents
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${drawer === 'thumbs' ? 'btn-active' : ''}`}
+            onClick={() => setDrawer(drawer === 'thumbs' ? null : 'thumbs')}
+            title="Page thumbnails"
+            aria-pressed={drawer === 'thumbs'}
+            aria-label="Toggle page thumbnails"
+          >
+            <span aria-hidden="true">▦</span> Pages
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${readerMode === 'single' ? 'btn-active' : ''}`}
+            onClick={() => handleModeChange('single')}
+            title="Single-page view"
+            aria-pressed={readerMode === 'single'}
+          >
+            Single
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${readerMode === 'continuous' ? 'btn-active' : ''}`}
+            onClick={() => handleModeChange('continuous')}
+            title="Continuous scroll view"
+            aria-pressed={readerMode === 'continuous'}
+          >
+            Continuous
+          </button>
+          <button type="button" className="btn btn-sm" disabled={page <= 1} onClick={goPrev} aria-label="Previous page">
+            <span aria-hidden="true">←</span> Prev
+          </button>
+          <form className="page-jump" onSubmit={submitPageJump}>
+            <input
+              key={page}
+              name="page"
+              className="page-jump-input"
+              defaultValue={page}
+              aria-label="Go to page"
+              inputMode="numeric"
+            />
+            <span className="page-jump-total">/ {totalPages}</span>
+          </form>
+          <button type="button" className="btn btn-sm" disabled={page >= totalPages} onClick={goNext} aria-label="Next page">
+            Next <span aria-hidden="true">→</span>
+          </button>
+          <span className="page-progress">{progress}%</span>
+        </div>
+
+        <div className="zoom-controls">
+          <button
+            type="button"
+            className={`btn btn-sm ${fitMode === 'fitPage' ? 'btn-active' : ''}`}
+            aria-pressed={fitMode === 'fitPage'}
+            disabled={readerMode === 'continuous'}
+            title={readerMode === 'continuous' ? 'Fit Page is unavailable in continuous view — use Fit Width' : undefined}
+            onClick={() => setFitMode('fitPage')}
+          >
+            Fit Page
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${fitMode === 'fitWidth' ? 'btn-active' : ''}`}
+            aria-pressed={fitMode === 'fitWidth'}
+            onClick={() => setFitMode('fitWidth')}
+          >
+            Fit Width
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={scale <= MIN_SCALE}
+            onClick={() => zoomBy(-0.2)}
+            aria-label="Zoom out"
+          >
+            −
+          </button>
+          <span>{Math.round(scale * 100)}%</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={scale >= MAX_SCALE}
+            onClick={() => zoomBy(0.2)}
+            aria-label="Zoom in"
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div className="pdf-viewer-body">
+        {drawer === 'toc' && (
+          <aside className="viewer-drawer">
+            <div className="drawer-header">
+              <h3>Contents</h3>
+              <button type="button" className="drawer-close" onClick={() => setDrawer(null)} aria-label="Close contents">
+                <CloseIcon />
+              </button>
+            </div>
+            {toc.length === 0 ? (
+              <p className="drawer-empty">This PDF has no embedded outline.</p>
+            ) : (
+              <ul className="toc-list">
+                {toc.map((item, i) => (
+                  <li key={`${item.page}-${i}`} style={{ paddingLeft: `${item.depth * 14}px` }}>
+                    <button
+                      type="button"
+                      className={`toc-item ${item.page === page ? 'active' : ''}`}
+                      onClick={() => handleJumpToPage(item.page)}
+                    >
+                      <span className="toc-title">{item.title}</span>
+                      <span className="toc-page">{item.page}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        )}
+
+        {drawer === 'thumbs' && pdfDoc && (
+          <aside className="viewer-drawer viewer-drawer-thumbs">
+            <div className="drawer-header">
+              <h3>Pages</h3>
+              <button type="button" className="drawer-close" onClick={() => setDrawer(null)} aria-label="Close pages">
+                <CloseIcon />
+              </button>
+            </div>
+            <div className="thumbs-list">
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNumber) => (
+                <PageThumb
+                  key={pageNumber}
+                  doc={pdfDoc}
+                  pageNumber={pageNumber}
+                  active={pageNumber === page}
+                  onClick={handleJumpToPage}
+                />
+              ))}
+            </div>
+          </aside>
+        )}
+
+        {readerMode === 'continuous' && pdfDoc ? (
+          <div
+            className="pdf-scroll continuous-scroll"
+            ref={scrollRef}
+            onScroll={handleContinuousScroll}
+          >
+            <div className="continuous-pages">
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNumber) => (
+                <ContinuousPageView
+                  key={pageNumber}
+                  doc={pdfDoc}
+                  pageNumber={pageNumber}
+                  scale={scale}
+                  assumedPtSize={assumedPtSize}
+                  pageHighlightsList={highlightsByPage.get(pageNumber) ?? EMPTY_HIGHLIGHTS}
+                  defaultColor={defaultColor}
+                  scrollRootRef={scrollRef}
+                  onTextExtracted={onTextExtracted}
+                  onPageMouseUp={handleSelectionMouseUp}
+                  onPageDoubleClick={handleDoubleClick}
+                  onHighlightClick={handleHighlightClick}
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="pdf-scroll" ref={scrollRef}>
+            <div
+              ref={pageContainerRef}
+              className="page-container"
+              style={{ width: pageSize.width, height: pageSize.height }}
+              onMouseUp={handleMouseUp}
+              onDoubleClick={(e) => handleDoubleClick(page, e.target as Element)}
+            >
+              <canvas ref={canvasRef} className="pdf-canvas" />
+              <div ref={textLayerRef} className="text-layer custom-text-layer" />
+              <div className="highlight-layer">
+                {pageHighlights.flatMap((highlight) =>
+                  highlight.rects.map((rect, i) => (
+                    <div
+                      key={`${highlight.id}-${i}`}
+                      className="highlight-rect"
+                      title={`${highlight.text} — click to edit`}
+                      style={{
+                        left: `${rect.x * 100}%`,
+                        top: `${rect.y * 100}%`,
+                        width: `${rect.width * 100}%`,
+                        height: `${rect.height * 100}%`,
+                        backgroundColor: HIGHLIGHT_COLORS_RGBA[highlight.color || defaultColor],
+                      }}
+                      onMouseUp={(e) => e.stopPropagation()}
+                      onClick={(e) => handleHighlightClick(e, highlight)}
+                    />
+                  )),
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {selection && (
+        <HighlightToolbar position={selection.toolbarPos} onHighlight={handleHighlight} />
+      )}
+
+      {activeEditing && (
+        <div
+          className="highlight-editor"
+          role="dialog"
+          aria-label="Edit highlight"
+          style={{ left: activeEditing.position.x, top: activeEditing.position.y }}
+        >
+          <div className="toolbar-colors">
+            {HIGHLIGHT_COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                className={`color-btn color-${color} ${activeEditing.highlight.color === color ? 'selected-color' : ''}`}
+                title={`Recolour to ${color}`}
+                aria-label={`Recolour highlight to ${color}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onUpdateHighlightColor(activeEditing.highlight.id, color)
+                  setEditing(null)
+                }}
+              />
+            ))}
+          </div>
+          <div className="toolbar-divider" />
+          <button
+            type="button"
+            className="toolbar-action toolbar-action-danger"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onDeleteHighlight(activeEditing.highlight.id)
+              setEditing(null)
+            }}
+          >
+            Delete
+          </button>
+          <button
+            type="button"
+            className="toolbar-action"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setEditing(null)}
+          >
+            Close
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
