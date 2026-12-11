@@ -210,13 +210,19 @@ export function LandingPage({
 
       <header className="lh-header about-header">
         <div className="lh-header-bar">
-          <a className="lh-brand" href="#top" aria-label="BookReader home">
+          <a className="lh-brand" href="#top" aria-label="BookwormLens home">
             <svg viewBox="0 0 64 64" aria-hidden="true" className="lh-logo">
-              <rect width="64" height="64" rx="14" fill="#0a0a0a" />
-              <path d="M18 9l28 7v32l-28 7z" fill="#f5b83d" />
-              <circle cx="39.5" cy="32" r="3.2" fill="#0a0a0a" />
+              <rect width="64" height="64" rx="14" fill="#141414" />
+              <g transform="scale(2)">
+                <path d="M6 7h5.5A3.5 3.5 0 0 1 15 10.5v13A2.6 2.6 0 0 0 12.6 21H6z" fill="#faf5eb" />
+                <path d="M26 7h-5.5A3.5 3.5 0 0 0 17 10.5v13a2.6 2.6 0 0 1 2.4-2.5H26z" fill="#faf5eb" />
+                <path d="M9 11h4M9 14.5h4M19 11h4M19 14.5h4" stroke="#141414" strokeWidth="1.6" strokeLinecap="round" />
+                <rect x="8.6" y="17" width="6.8" height="2.4" rx="1.2" fill="#ffd83d" />
+                <circle cx="21" cy="19" r="6.5" fill="rgba(255,216,61,0.28)" stroke="#f5b83d" strokeWidth="2.2" />
+                <path d="M25.5 23.5L29 27" stroke="#f5b83d" strokeWidth="3" strokeLinecap="round" />
+              </g>
             </svg>
-            <span className="lh-brand-name">BookReader</span>
+            <span className="lh-brand-name">BookwormLens</span>
           </a>
 
           <nav aria-label="About sections" className="lh-nav-mobile">
@@ -307,7 +313,7 @@ export function LandingPage({
               <p className="about-eyebrow">Formats</p>
               <h2 id="formats-heading">Bring the book you already have</h2>
               <p className="about-section-sub">
-                No conversion queue, no upload limits. Import from the shelf and BookReader picks
+                No conversion queue, no upload limits. Import from the shelf and BookwormLens picks
                 the right reader for the file — paged for PDFs, flowing text for everything else.
                 You can also download free classics straight from the Discover page.
               </p>
@@ -414,7 +420,7 @@ export function LandingPage({
                 <p className="about-eyebrow about-eyebrow-dark">Privacy · Local-first</p>
                 <h2 id="privacy-heading">Your library never leaves this browser</h2>
                 <p>
-                  BookReader has no account and no server. Books, highlights, and notes live in
+                  BookwormLens has no account and no server. Books, highlights, and notes live in
                   IndexedDB on this device; deleting a book removes its file and everything
                   attached to it.
                 </p>
@@ -505,7 +511,7 @@ export function LandingPage({
       <footer className="about-footer">
         <div className="about-footer-inner">
           <span>
-            <strong>BookReader</strong> — a local-first PWA reader for PDF, EPUB, and DOCX.
+            <strong>BookwormLens</strong> — a local-first PWA reader for PDF, EPUB, and DOCX.
           </span>
           <span>
             <a href="#formats">Formats</a> · <a href="#privacy">Privacy</a> ·{' '}

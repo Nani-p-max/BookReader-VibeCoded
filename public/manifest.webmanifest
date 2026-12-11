@@ -1,7 +1,7 @@
 {
-  "name": "BookReader",
-  "short_name": "BookReader",
-  "description": "BookReader — a local-first reader for PDF, EPUB, and DOCX with highlighting, contextual definitions, and notes. Stored on this device.",
+  "name": "BookwormLens",
+  "short_name": "BookwormLens",
+  "description": "BookwormLens — a local-first reader for PDF, EPUB, and DOCX with highlighting, contextual definitions, and notes. Stored on this device.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

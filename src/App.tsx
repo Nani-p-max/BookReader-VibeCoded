@@ -354,7 +354,7 @@ export default function App() {
       const url = URL.createObjectURL(zip)
       const a = document.createElement('a')
       a.href = url
-      a.download = `bookreader-backup-${new Date().toISOString().slice(0, 10)}.zip`
+      a.download = `bookwormlens-backup-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
       URL.revokeObjectURL(url)
       showToast('Library backup downloaded', 'success')
@@ -395,7 +395,7 @@ export default function App() {
       )
     } catch (err) {
       console.error('Backup import failed:', err)
-      showToast('That file is not a valid BookReader backup (.zip).')
+      showToast('That file is not a valid BookwormLens backup (.zip).')
     }
   }
 
@@ -526,7 +526,12 @@ export default function App() {
       if (errorName === 'QuotaExceededError') {
         showToast('Browser storage is full. Export a backup from My Shelf, then delete some books and try again.')
       } else {
-        showToast('Failed to import this file. It may be corrupted or password-protected.')
+        const detail = err instanceof Error ? err.message.split('\n')[0] : ''
+        showToast(
+          detail
+            ? `Import failed: ${detail.slice(0, 110)}`
+            : 'Failed to import this file. It may be corrupted or password-protected.',
+        )
       }
       return false
     } finally {
@@ -703,10 +708,20 @@ export default function App() {
         <div className="lh-header-bar lh-app-bar">
         <div className="brand">
           <span className="brand-icon" aria-hidden="true">
-            <BookOpenIcon />
+            <svg viewBox="0 0 64 64" className="lh-logo">
+              <rect width="64" height="64" rx="14" fill="#141414" />
+              <g transform="scale(2)">
+                <path d="M6 7h5.5A3.5 3.5 0 0 1 15 10.5v13A2.6 2.6 0 0 0 12.6 21H6z" fill="#faf5eb" />
+                <path d="M26 7h-5.5A3.5 3.5 0 0 0 17 10.5v13a2.6 2.6 0 0 1 2.4-2.5H26z" fill="#faf5eb" />
+                <path d="M9 11h4M9 14.5h4M19 11h4M19 14.5h4" stroke="#141414" strokeWidth="1.6" strokeLinecap="round" />
+                <rect x="8.6" y="17" width="6.8" height="2.4" rx="1.2" fill="#ffd83d" />
+                <circle cx="21" cy="19" r="6.5" fill="rgba(255,216,61,0.28)" stroke="#f5b83d" strokeWidth="2.2" />
+                <path d="M25.5 23.5L29 27" stroke="#f5b83d" strokeWidth="3" strokeLinecap="round" />
+              </g>
+            </svg>
           </span>
           <span className="brand-text">
-            <h1>BookReader</h1>
+            <h1>BookwormLens</h1>
             <p className="tagline">PDF · EPUB · DOCX — on this device</p>
           </span>
         </div>
@@ -791,7 +806,7 @@ export default function App() {
               <div className="placeholder-icon" aria-hidden="true">
                 <BookOpenIcon />
               </div>
-              <h2>Welcome to BookReader</h2>
+              <h2>Welcome to BookwormLens</h2>
               <p>Import a PDF, EPUB, or DOCX from My Shelf to start reading.</p>
               <ul className="feature-list">
                 <li>Highlight passages in four colours</li>

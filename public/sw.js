@@ -1,7 +1,7 @@
 /* BookReader service worker: app-shell caching for offline use.
  * Books themselves are stored in IndexedDB and never pass through here.
  */
-const CACHE_NAME = 'bookreader-shell-v2'
+const CACHE_NAME = 'bookwormlens-shell-v3'
 const PRECACHE_URLS = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png']
 
 self.addEventListener('install', (event) => {

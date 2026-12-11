@@ -1,4 +1,12 @@
-import { getDocument } from 'pdfjs-dist'
+import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist'
+
+// Import-time parsing runs before PdfViewer loads, so the worker must be
+// configured here too — otherwise getDocument throws
+// 'No "GlobalWorkerOptions.workerSrc" specified' on a fresh session.
+GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url,
+).toString()
 
 export interface PdfInfo {
   pageCount: number

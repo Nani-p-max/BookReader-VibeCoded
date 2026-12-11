@@ -189,7 +189,7 @@ export function SettingsPanel({ settings, onSave }: SettingsPanelProps) {
                     />
                     <p className="setting-hint">
                       Stored only in this browser's localStorage and sent only to the provider
-                      you selected. If the AI is unreachable, BookReader falls back to the free
+                      you selected. If the AI is unreachable, BookwormLens falls back to the free
                       dictionary automatically.
                     </p>
                   </div>

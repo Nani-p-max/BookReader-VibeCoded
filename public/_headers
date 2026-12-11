@@ -10,7 +10,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
   X-Frame-Options: DENY
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://gutendex.com https://api.dictionaryapi.dev https://openlibrary.org https://covers.openlibrary.org https://standardebooks.org https://www.gutenberg.org https://gutenberg.pglaf.org https://proxy.corsfix.com https://api.allorigins.win https://api.codetabs.com https://corsproxy.io https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://gutendex.com https://api.dictionaryapi.dev https://www.googleapis.com https://openlibrary.org https://covers.openlibrary.org https://standardebooks.org https://www.gutenberg.org https://gutenberg.pglaf.org https://proxy.corsfix.com https://api.allorigins.win https://api.codetabs.com https://corsproxy.io https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
