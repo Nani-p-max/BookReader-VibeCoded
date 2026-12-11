@@ -27,13 +27,15 @@ npm run deploy       # builds, then `wrangler deploy` using wrangler.jsonc
    handled by Cloudflare with automatic TLS. A cheap `.org` (nonprofit vibe)
    from Cloudflare Registrar at cost is a good fit; not required.
 
-`public/_headers` and `public/_redirects` in this repo provide the security
-headers, immutable asset caching, and SPA fallback automatically on
-Cloudflare Pages (and Netlify).
+`public/_headers` in this repo provides the security headers and immutable
+asset caching on Cloudflare Pages (and Netlify). SPA fallback is handled by
+`not_found_handling` in `wrangler.jsonc` — do **not** add a `/* /index.html 200`
+rule to a `_redirects` file: Workers Static Assets rejects it as an infinite
+loop (error 100324).
 
 ## Alternative free static hosts
 
-- **Netlify** drop/`dist` deploy (same `_headers`/`_redirects` work).
+- **Netlify** drop/`dist` deploy (same `_headers` apply; add your own SPA rewrite there).
 - **GitHub Pages**: requires a Vite `base` path config for project pages —
   prefer a user/organization Pages site or Pages custom domain instead.
 - Any static host + nginx: serve `dist/`, `try_files $uri /index.html`, and
