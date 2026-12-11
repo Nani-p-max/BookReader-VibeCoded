@@ -40,6 +40,6 @@ export function extractSentenceContext(
 
 /** Extract the first plausible dictionary word from a selection. */
 export function firstWordOf(text: string): string {
-  const match = text.match(/[A-Za-z][A-Za-z'-]*/)
+  const match = text.match(/[\p{L}][\p{L}\p{N}'’-]*/u)
   return match ? match[0] : text.trim()
 }

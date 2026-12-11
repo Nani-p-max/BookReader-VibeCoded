@@ -31,11 +31,20 @@ export function getCaretAtPoint(
   // Element nodes: descend to the text child at the offset.
   let current: Node | null = node
   while (current && current.nodeType !== Node.TEXT_NODE) {
+    const childIndex = offset
     const child: Node | undefined =
-      current.childNodes[offset] ?? current.childNodes[current.childNodes.length - 1]
+      current.childNodes[childIndex] ?? current.childNodes[current.childNodes.length - 1]
     if (!child) return null
+    if (childIndex >= current.childNodes.length) {
+      // Caret was past the last child: land at that child's end, not its start.
+      offset =
+        child.nodeType === Node.TEXT_NODE
+          ? (child.textContent?.length ?? 0)
+          : child.childNodes.length
+    } else {
+      offset = 0
+    }
     current = child
-    offset = 0
   }
   if (!current || current.nodeType !== Node.TEXT_NODE) return null
   return { node: current as Text, offset }
