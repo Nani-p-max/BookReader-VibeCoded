@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DictionaryPopup } from './components/DictionaryPopup'
 import { SettingsPanel } from './components/SettingsPanel'
 import { NotesPanel } from './components/NotesPanel'
@@ -15,9 +15,7 @@ import { BookOpenIcon, CloseIcon } from './components/icons'
 const TextBookViewer = lazy(() => import('./components/TextBookViewer'))
 import type { AiDefinition, AnchorRect, Book, BookFormat, BookStatus, Highlight, HighlightColor, Note } from './types'
 import { lookupWordWithAi } from './utils/dictionary'
-import { getPdfInfo } from './utils/pdf-info'
 import { fetchOnlineCover } from './utils/cover-fetch'
-import { createLibraryBackupZip, parseLibraryBackupZip } from './utils/backup'
 import { requestPersistentStorage } from './utils/storage'
 import { generateFirstPageCover } from './utils/first-page-cover'
 import { getSettings, saveSettings, type Settings } from './services/settings'
@@ -116,6 +114,15 @@ export default function App() {
 
   const [toast, setToast] = useState<{ kind: 'error' | 'success'; message: string } | null>(null)
   const toastTimerRef = useRef<number | undefined>(undefined)
+  const dictRequestIdRef = useRef(0)
+  const booksRef = useRef(books)
+  useEffect(() => {
+    booksRef.current = books
+  }, [books])
+
+  useEffect(() => {
+    return () => window.clearTimeout(toastTimerRef.current)
+  }, [])
 
   const showToast = useCallback((message: string, kind: 'error' | 'success' = 'error') => {
     setToast({ kind, message })
@@ -157,6 +164,9 @@ export default function App() {
   // The blob is only "active" while it belongs to the selected book; deriving
   // this avoids stale files flashing when books are switched or deleted.
   const activeBlob = activeBlobState.id === activeBookId ? activeBlobState.blob : null
+  if (activeBookId === null && activeBlobState.id !== null) {
+    setActiveBlobState({ id: null, blob: null })
+  }
 
   /* ------------------- Load the active book's PDF blob ------------------- */
   useEffect(() => {
@@ -213,11 +223,10 @@ export default function App() {
     }
   }, [view])
 
-  function handleLandingImport(file: File) {
+  async function handleLandingImport(file: File) {
     markEnteredReader()
     focusMainOnEnterRef.current = true
-    setView('app')
-    void handleImportBook(file)
+    await handleImportBook(file)
   }
 
   function enterFocusMode() {
@@ -257,14 +266,26 @@ export default function App() {
     return () => document.removeEventListener('selectionchange', onSelectionChange)
   }, [showDict])
 
-  const activeBook = books.find((b) => b.id === activeBookId) ?? null
+  const activeBook = useMemo(() => books.find((b) => b.id === activeBookId) ?? null, [books, activeBookId])
   const locationLabel = (activeBook?.format ?? 'pdf') === 'pdf' ? 'Page' : 'Chapter'
-  const bookHighlights = highlights.filter((h) => h.bookId === activeBookId)
-  const bookNotes = notes.filter((n) => n.bookId === activeBookId)
-  const highlightCounts: Record<string, number> = {}
-  for (const h of highlights) highlightCounts[h.bookId] = (highlightCounts[h.bookId] ?? 0) + 1
-  const noteCounts: Record<string, number> = {}
-  for (const n of notes) noteCounts[n.bookId] = (noteCounts[n.bookId] ?? 0) + 1
+  const bookHighlights = useMemo(
+    () => highlights.filter((h) => h.bookId === activeBookId),
+    [highlights, activeBookId],
+  )
+  const bookNotes = useMemo(
+    () => notes.filter((n) => n.bookId === activeBookId),
+    [notes, activeBookId],
+  )
+  const highlightCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const h of highlights) counts[h.bookId] = (counts[h.bookId] ?? 0) + 1
+    return counts
+  }, [highlights])
+  const noteCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const n of notes) counts[n.bookId] = (counts[n.bookId] ?? 0) + 1
+    return counts
+  }, [notes])
 
   const settingsPanel = (
     <SettingsPanel
@@ -323,10 +344,11 @@ export default function App() {
       }
       showToast('No online cover found — using the first page instead.', 'success')
     }
-    const updated = { ...book, coverDataUrl: cover }
+    const latestBook = booksRef.current.find((b) => b.id === book.id) ?? book
+    const updated = { ...latestBook, coverDataUrl: cover }
     try {
       await saveBookMeta(updated)
-      setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)))
+      setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, coverDataUrl: cover } : b)))
       showToast('Cover updated', 'success')
     } catch {
       showToast('Failed to save the cover.')
@@ -355,10 +377,11 @@ export default function App() {
         }
       }
       if (!cover || cover === current) continue
-      const updated = { ...book, coverDataUrl: cover }
+      const latestBook = booksRef.current.find((b) => b.id === book.id) ?? book
+      const updated = { ...latestBook, coverDataUrl: cover }
       try {
         await saveBookMeta(updated)
-        setBooks((prev) => prev.map((b) => (b.id === book.id ? updated : b)))
+        setBooks((prev) => prev.map((b) => (b.id === book.id ? { ...b, coverDataUrl: cover } : b)))
         upgraded++
       } catch {
         // Keep the existing cover if saving fails.
@@ -379,13 +402,14 @@ export default function App() {
         const blob = await getBookFile(book.id).catch(() => null)
         if (blob) files.set(book.id, blob)
       }
+      const { createLibraryBackupZip } = await import('./utils/backup')
       const zip = await createLibraryBackupZip(books, files, highlights, notes)
       const url = URL.createObjectURL(zip)
       const a = document.createElement('a')
       a.href = url
       a.download = `bookwormlens-backup-${new Date().toISOString().slice(0, 10)}.zip`
       a.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       showToast('Library backup downloaded', 'success')
     } catch {
       showToast('Failed to create the backup.')
@@ -394,6 +418,7 @@ export default function App() {
 
   async function handleImportBackup(file: File) {
     try {
+      const { parseLibraryBackupZip } = await import('./utils/backup')
       const { data, files } = await parseLibraryBackupZip(file)
       let restored = 0
       for (const book of data.books) {
@@ -430,12 +455,14 @@ export default function App() {
 
   const persistPage = useCallback(
     (page: number) => {
-      if (!activeBook) return
-      const updated = { ...activeBook, lastPage: page }
-      setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+      if (!activeBookId) return
+      const latestBook = booksRef.current.find((b) => b.id === activeBookId)
+      if (!latestBook) return
+      const updated = { ...latestBook, lastPage: page }
+      setBooks((prev) => prev.map((b) => (b.id === activeBookId ? { ...b, lastPage: page } : b)))
       void saveBookMeta(updated).catch(() => undefined)
     },
-    [activeBook],
+    [activeBookId],
   )
 
   function handlePageChange(page: number) {
@@ -472,18 +499,25 @@ export default function App() {
       let title: string | undefined
       let author: string | undefined
       let coverDataUrl: string | undefined
-      let mimeType: string
+
+      const mimeType =
+        format === 'pdf'
+          ? 'application/pdf'
+          : format === 'epub'
+            ? 'application/epub+zip'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      const fileBlob = new Blob([buffer], { type: mimeType })
 
       if (format === 'pdf') {
+        const { getPdfInfo } = await import('./utils/pdf-info')
         const info = await getPdfInfo(buffer.slice(0))
         pageCount = info.pageCount
         title = info.title
         author = info.author
         coverDataUrl = info.coverDataUrl
-        mimeType = 'application/pdf'
       } else if (format === 'epub') {
         const { parseEpub } = await import('./utils/epub')
-        const parsed = await parseEpub(new Blob([buffer], { type: 'application/epub+zip' }))
+        const parsed = await parseEpub(fileBlob)
         try {
           pageCount = parsed.chapters.length
           title = parsed.title
@@ -492,19 +526,11 @@ export default function App() {
         } finally {
           for (const url of parsed.objectUrls) URL.revokeObjectURL(url)
         }
-        mimeType = 'application/epub+zip'
       } else {
         const { parseDocx } = await import('./utils/docx')
-        const parsed = await parseDocx(
-          new Blob([buffer], {
-            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          }),
-          baseName,
-        )
+        const parsed = await parseDocx(fileBlob, baseName)
         pageCount = parsed.chapters.length
         title = parsed.firstHeading
-        mimeType =
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       }
 
       // First add: fetch the book's real cover from the internet for the
@@ -515,7 +541,7 @@ export default function App() {
       } else if (!coverDataUrl) {
         // Nothing online and no embedded cover: use the first page.
         coverDataUrl = await generateFirstPageCover(
-          new Blob([buffer], { type: mimeType }),
+          fileBlob,
           format,
           title ?? baseName,
         )
@@ -534,12 +560,11 @@ export default function App() {
         addedAt: Date.now(),
         fileSize: file.size,
       }
-      const blob = new Blob([buffer], { type: mimeType })
-      await saveBookFile(book.id, blob)
+      await saveBookFile(book.id, fileBlob)
       await saveBookMeta(book)
       setBooks((prev) => [book, ...prev])
       setActiveBookId(book.id)
-      setActiveBlobState({ id: book.id, blob })
+      setActiveBlobState({ id: book.id, blob: fileBlob })
       setCurrentPage(1)
       if (opts?.openAfterImport === false) {
         setView('shelf')
@@ -679,6 +704,7 @@ export default function App() {
     contextSentence: string,
     anchor: AnchorRect,
   ) {
+    const requestId = ++dictRequestIdRef.current
     setDictWord(word)
     setDictAnchor(anchor)
     setDictNonce((n) => n + 1)
@@ -687,6 +713,7 @@ export default function App() {
     setDictEntry(null)
 
     const def = await lookupWordWithAi(word, contextSentence, settings.ai)
+    if (requestId !== dictRequestIdRef.current) return
     setDictEntry(def)
     setDictLoading(false)
   }
@@ -707,7 +734,7 @@ export default function App() {
     a.href = url
     a.download = `${activeBook?.name || 'highlights'}-highlights.md`
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   if (!ready) {

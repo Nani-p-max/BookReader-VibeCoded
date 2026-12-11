@@ -39,15 +39,15 @@ export function sanitizeHtmlFragment(
   html: string,
   resolveSrc?: (src: string) => string | null,
 ): string {
-  // Layer 1: DOMPurify (battle-tested XSS filtering). Layer 2: our own
-  // walk below, which also strips inline styles/links and rewrites images.
-  const cleaned = DOMPurify.sanitize(html, {
+  // Layer 1: DOMPurify (battle-tested XSS filtering) returning a DOM node
+  // directly so we only parse and serialize the HTML once.
+  const root = DOMPurify.sanitize(html, {
     FORBID_TAGS: [...REMOVE_TAGS].map((t) => t.toLowerCase()),
     FORBID_ATTR: ['style', 'srcdoc', 'formaction'],
-  })
-  const doc = new DOMParser().parseFromString(cleaned, 'text/html')
+    RETURN_DOM: true,
+  }) as HTMLElement
 
-  for (const el of Array.from(doc.querySelectorAll('*'))) {
+  for (const el of Array.from(root.querySelectorAll('*'))) {
     if (REMOVE_TAGS.has(el.tagName)) {
       el.remove()
       continue
@@ -87,7 +87,7 @@ export function sanitizeHtmlFragment(
     }
   }
 
-  return doc.body.innerHTML
+  return root.innerHTML
 }
 
 /** First non-empty heading (h1/h2) or <title> text in an HTML fragment. */

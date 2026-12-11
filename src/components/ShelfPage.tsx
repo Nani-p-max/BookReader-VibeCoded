@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Book, BookStatus } from '../types'
 import { CloseIcon } from './icons'
@@ -191,33 +191,39 @@ export function ShelfPage({
   const totalTapes = 3 * p
   const booksKey = books.map((b) => b.id).join('|')
 
-  const setTapeRef = useCallback((index: number) => (el: HTMLDivElement | null) => {
-    if (!el) {
-      tapesRef.current[index] = null
-      return
-    }
-    tapesRef.current[index] = {
-      el,
-      sp: el.children[0] as HTMLElement,
-      cv: el.children[1] as HTMLElement,
-      lift: 0,
-      vis: true,
-    }
-  }, [])
+  const wakeRef = useRef<() => void>(() => {})
+
+  const tapeRefCallbacks = useMemo(
+    () =>
+      Array.from({ length: totalTapes }, (_, index) => (el: HTMLDivElement | null) => {
+        if (!el) {
+          tapesRef.current[index] = null
+          return
+        }
+        tapesRef.current[index] = {
+          el,
+          sp: el.children[0] as HTMLElement,
+          cv: el.children[1] as HTMLElement,
+          lift: 0,
+          vis: true,
+        }
+      }),
+    [totalTapes],
+  )
 
   const openDetail = useCallback(
     (modIndex: number) => {
       detailOpenRef.current = true
       setDetailIndex(modIndex)
     },
-    [],
+    [setDetailIndex],
   )
 
   const closeDetail = useCallback(() => {
     detailOpenRef.current = false
     setDetailIndex(null)
     openBookBtnRef.current?.focus({ preventScroll: true })
-  }, [])
+  }, [setDetailIndex])
 
   /* Focus the Close button when the sheet opens; inert the rest while open. */
   useEffect(() => {
@@ -328,9 +334,11 @@ export function ShelfPage({
       if (target?.closest('input, textarea, select, [contenteditable]')) return
       if (e.key === 'ArrowLeft') {
         st.T = Math.round(st.T) - 1
+        wake()
         e.preventDefault()
       } else if (e.key === 'ArrowRight') {
         st.T = Math.round(st.T) + 1
+        wake()
         e.preventDefault()
       } else if (e.key === 'Enter' && (document.activeElement === document.body)) {
         openCentered()
@@ -343,9 +351,11 @@ export function ShelfPage({
       e.preventDefault()
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
       st.T += (delta / (st.ws + st.gap)) * 0.5
+      wake()
       window.clearTimeout(wheelTimer)
       wheelTimer = window.setTimeout(() => {
         st.T = Math.round(st.T)
+        wake()
       }, 160)
     }
 
@@ -361,6 +371,7 @@ export function ShelfPage({
       dragDistance = 0
       startX = e.clientX
       startT = st.T
+      wake()
     }
     const onPointerMove = (e: PointerEvent) => {
       st.mx = e.clientX
@@ -369,18 +380,23 @@ export function ShelfPage({
         st.cx = st.mx
         st.cy = st.my
       }
-      if (!down) return
-      const dx = e.clientX - startX
-      if (!dragging && Math.abs(dx) > 5) {
-        dragging = true
+      if (down) {
+        const dx = e.clientX - startX
+        if (!dragging && Math.abs(dx) > 5) {
+          dragging = true
+        }
+        if (dragging) {
+          dragDistance = Math.max(dragDistance, Math.abs(dx))
+          st.T = startT - dx / (st.ws + st.gap)
+        }
       }
-      if (dragging) {
-        dragDistance = Math.max(dragDistance, Math.abs(dx))
-        st.T = startT - dx / (st.ws + st.gap)
-      }
+      wake()
     }
     const endDrag = () => {
-      if (dragging) st.T = Math.round(st.T)
+      if (dragging) {
+        st.T = Math.round(st.T)
+        wake()
+      }
       dragging = false
       down = false
     }
@@ -397,22 +413,31 @@ export function ShelfPage({
       const rFromS = wrappedOffset(v, st.s, total)
       const rFromT = wrappedOffset(v, st.T, total)
       if (Math.abs(rFromS) <= 0.5 || Math.abs(rFromT) <= 0.5) openCentered()
-      else st.T = Math.round(st.T + rFromS)
+      else {
+        st.T = Math.round(st.T + rFromS)
+        wake()
+      }
     }
     const onPointerOver = (e: PointerEvent) => {
       const tapeEl = (e.target as Element).closest?.('[data-v]')
       st.hover = tapeEl ? Number((tapeEl as HTMLElement).dataset.v) : -1
+      wake()
     }
     const onPointerEnter = (e: PointerEvent) => {
-      if (e.pointerType === 'mouse') st.over = true
+      if (e.pointerType === 'mouse') {
+        st.over = true
+        wake()
+      }
     }
     const onPointerLeave = () => {
       st.over = false
       st.hover = -1
+      wake()
     }
     const onResize = () => {
       measure()
       updateIndicator()
+      wake()
     }
 
     const pillHandlers: (() => void)[] = []
@@ -421,10 +446,14 @@ export function ShelfPage({
         const group = btn.dataset.g
         if (group === 'all') {
           st.T = nearestCopy(st.T, 0, count)
+          wake()
           return
         }
-        const idx = list.findIndex((b) => statusOf(b) === group)
-        if (idx >= 0) st.T = nearestCopy(st.T, idx, count)
+        const idx = booksRef.current.findIndex((b) => statusOf(b) === group)
+        if (idx >= 0) {
+          st.T = nearestCopy(st.T, idx, count)
+          wake()
+        }
       }
       btn.addEventListener('click', handler)
       pillHandlers.push(() => btn.removeEventListener('click', handler))
@@ -451,7 +480,15 @@ export function ShelfPage({
     let cursorClass = ''
     let firstFrame = true
 
+    const wake = () => {
+      if (raf) return
+      lastTs = performance.now()
+      raf = requestAnimationFrame(loop)
+    }
+    wakeRef.current = wake
+
     const loop = (ts: number) => {
+      raf = 0
       const dt = Math.min(0.05, (ts - lastTs) / 1000)
       lastTs = ts
 
@@ -480,7 +517,7 @@ export function ShelfPage({
         (st.widths[mod(floorS + 1, count)] as number) * frac
 
       const active = mod(Math.round(st.s), count)
-      const activeBook = list[active] as Book
+      const activeBook = (booksRef.current[active] ?? list[active]) as Book
       if (st.centerId !== activeBook.id) {
         const firstCenter = st.centerId === null
         st.centerId = activeBook.id
@@ -516,6 +553,7 @@ export function ShelfPage({
       const liftLerp = st.rm ? 1 : 1 - Math.exp(-12 * dt)
       const hideBound = rect.width / 2 + 1.5 * st.dMax
 
+      let anyLiftMoving = false
       tapesRef.current.forEach((tape, n) => {
         if (!tape) return
         const d = wrappedOffset(n, st.s, total)
@@ -527,7 +565,9 @@ export function ShelfPage({
         const u = d * pitch + (st.dS - st.ws + 1.6 * st.gap) * smoothBias
 
         const liftTarget = st.hover === n && Math.abs(d) > 0.5 ? 1 : 0
-        tape.lift += (liftTarget - tape.lift) * liftLerp
+        const nextLift = tape.lift + (liftTarget - tape.lift) * liftLerp
+        tape.lift = Math.abs(liftTarget - nextLift) < 1e-3 ? liftTarget : nextLift
+        if (tape.lift !== liftTarget) anyLiftMoving = true
 
         if (Math.abs(u) > hideBound) {
           if (tape.vis) {
@@ -578,12 +618,22 @@ export function ShelfPage({
         cursorEl.className = `lh-cursor ${nextClass}`.trim()
       }
 
-      raf = requestAnimationFrame(loop)
+      const settled =
+        !dragging &&
+        !st.over &&
+        Math.abs(st.T - st.s) <= 1e-4 &&
+        Math.abs(st.tiltX) <= 1e-2 &&
+        Math.abs(st.tiltY) <= 1e-2 &&
+        !anyLiftMoving
+      if (!settled) {
+        raf = requestAnimationFrame(loop)
+      }
     }
     raf = requestAnimationFrame(loop)
 
     return () => {
-      cancelAnimationFrame(raf)
+      if (raf) cancelAnimationFrame(raf)
+      wakeRef.current = () => {}
       window.clearTimeout(wheelTimer)
       sectionEl.removeEventListener('wheel', onWheel)
       sectionEl.removeEventListener('pointerdown', onPointerDown)
@@ -610,6 +660,7 @@ export function ShelfPage({
   function stepBy(delta: number) {
     const st = engineRef.current
     st.T = Math.round(st.T) + delta
+    wakeRef.current()
   }
 
   const detailBook = detailIndex !== null ? (books[detailIndex] ?? null) : null
@@ -754,7 +805,7 @@ export function ShelfPage({
                       return (
                         <div
                           key={`${book.id}-${i}`}
-                          ref={setTapeRef(i)}
+                          ref={tapeRefCallbacks[i]}
                           data-v={i}
                           className="lh-tape"
                           aria-hidden="true"

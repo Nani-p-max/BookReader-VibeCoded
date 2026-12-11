@@ -19,24 +19,35 @@ interface ApiResponse {
 const CACHE_KEY = 'bookreader_dict_cache_v1'
 const CACHE_LIMIT = 200
 
-function readCache(): Record<string, DictionaryEntry> {
+let memoryCache: Map<string, DictionaryEntry> | null = null
+
+function getCache(): Map<string, DictionaryEntry> {
+  if (memoryCache) return memoryCache
+  const map = new Map<string, DictionaryEntry>()
   try {
     const raw = localStorage.getItem(CACHE_KEY)
-    return raw ? (JSON.parse(raw) as Record<string, DictionaryEntry>) : {}
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, DictionaryEntry>
+      for (const [k, v] of Object.entries(parsed)) map.set(k, v)
+    }
   } catch {
-    return {}
+    // Ignore corrupt cache.
   }
+  memoryCache = map
+  return map
 }
 
 function writeToCache(word: string, entry: DictionaryEntry): void {
   try {
-    const cache = readCache()
-    cache[word] = entry
-    const keys = Object.keys(cache)
-    if (keys.length > CACHE_LIMIT) {
-      for (const key of keys.slice(0, keys.length - CACHE_LIMIT)) delete cache[key]
+    const cache = getCache()
+    cache.delete(word)
+    cache.set(word, entry)
+    while (cache.size > CACHE_LIMIT) {
+      const oldest = cache.keys().next().value
+      if (oldest === undefined) break
+      cache.delete(oldest)
     }
-    localStorage.setItem(CACHE_KEY, JSON.stringify(cache))
+    localStorage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(cache)))
   } catch {
     // Cache is best-effort.
   }
@@ -46,12 +57,19 @@ export async function lookupWord(word: string): Promise<DictionaryEntry | null> 
   const cleaned = firstWordOf(word).toLowerCase()
   if (!cleaned) return null
 
-  const cached = readCache()[cleaned]
-  if (cached) return cached
+  const cache = getCache()
+  const cached = cache.get(cleaned)
+  if (cached) {
+    // Refresh LRU position.
+    cache.delete(cleaned)
+    cache.set(cleaned, cached)
+    return cached
+  }
 
   try {
     const response = await fetch(
       `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleaned)}`,
+      { signal: AbortSignal.timeout(10_000) },
     )
     if (!response.ok) return null
 

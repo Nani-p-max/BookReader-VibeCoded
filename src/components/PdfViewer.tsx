@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
@@ -120,7 +120,7 @@ async function flattenOutline(
   }
 }
 
-function PageThumb({
+const PageThumb = memo(function PageThumb({
   doc,
   pageNumber,
   active,
@@ -190,14 +190,14 @@ function PageThumb({
       <span className="page-thumb-label">{pageNumber}</span>
     </button>
   )
-}
+})
 
 /**
  * One page in continuous-scroll mode. Renders lazily when it approaches the
- * viewport (IntersectionObserver rooted at the scroll container), keeping
- * large books smooth; once rendered it stays rendered.
+ * viewport (IntersectionObserver rooted at the scroll container) and releases
+ * its canvas/text-layer DOM when scrolled far away to bound memory usage.
  */
-function ContinuousPageView({
+const ContinuousPageView = memo(function ContinuousPageView({
   doc,
   pageNumber,
   scale,
@@ -244,19 +244,26 @@ function ContinuousPageView({
     if (!el) return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting) {
-          setInView(true)
-          observer.disconnect()
-        }
+        const isIntersecting = entries[0]?.isIntersecting ?? false
+        setInView(isIntersecting)
       },
-      { root: scrollRootRef.current, rootMargin: '800px 0px', threshold: 0 },
+      { root: scrollRootRef.current, rootMargin: '1200px 0px', threshold: 0 },
     )
     observer.observe(el)
     return () => observer.disconnect()
   }, [scrollRootRef])
 
   useEffect(() => {
-    if (!inView) return
+    const canvasEl = canvasRef.current
+    const textEl = textLayerRef.current
+    if (!inView) {
+      if (canvasEl) {
+        canvasEl.width = 0
+        canvasEl.height = 0
+      }
+      if (textEl) textEl.innerHTML = ''
+      return
+    }
     let cancelled = false
     let task: RenderTask | null = null
     ;(async () => {
@@ -286,8 +293,8 @@ function ContinuousPageView({
         renderTaskRef.current = task
         await task.promise
         if (cancelled) return
-
         const textContent = await pdfPage.getTextContent()
+        if (cancelled) return
         onTextExtracted(
           pageNumber,
           textContent.items.map((item) => ('str' in item ? item.str : '')).join(' '),
@@ -356,7 +363,7 @@ function ContinuousPageView({
       {!actualSize && <div className="continuous-page-loading">{pageNumber}</div>}
     </div>
   )
-}
+})
 
 export default function PdfViewer({
   pdfBlob,
@@ -434,6 +441,8 @@ export default function PdfViewer({
     setSelection(null)
     setEditing(null)
     setDrawer(null)
+    setPageSize({ width: 0, height: 0 })
+    setPagePtSize({ width: 0, height: 0 })
     setAssumedPtSize({ width: 0, height: 0 })
   }
 
@@ -466,6 +475,8 @@ export default function PdfViewer({
     let doc: PDFDocumentProxy | null = null
 
     pageTextsRef.current.clear()
+    pageTextRef.current = ''
+    lastSyncedPageRef.current = 1
 
     ;(async () => {
       try {
@@ -536,12 +547,15 @@ export default function PdfViewer({
   )
 
   /* ------------------------------ Rendering ------------------------------ */
+  const renderSeqRef = useRef(0)
   const renderPage = useCallback(async () => {
-    if (!pdfDoc || !canvasRef.current || !textLayerRef.current) return
+    if (!pdfDoc || readerMode !== 'single' || !canvasRef.current || !textLayerRef.current) return
+    const seq = ++renderSeqRef.current
     if (renderTaskRef.current) renderTaskRef.current.cancel()
 
     try {
       const pdfPage = await pdfDoc.getPage(page)
+      if (seq !== renderSeqRef.current) return
       const viewport = pdfPage.getViewport({ scale })
       const baseViewport = pdfPage.getViewport({ scale: 1 })
       setPagePtSize((prev) =>
@@ -567,8 +581,10 @@ export default function PdfViewer({
       const renderTask = pdfPage.render({ canvasContext: context, viewport, canvas })
       renderTaskRef.current = renderTask
       await renderTask.promise
+      if (seq !== renderSeqRef.current) return
 
       const textContent = await pdfPage.getTextContent()
+      if (seq !== renderSeqRef.current) return
       pageTextRef.current = textContent.items
         .map((item) => ('str' in item ? item.str : ''))
         .join(' ')
@@ -587,16 +603,16 @@ export default function PdfViewer({
     } catch {
       // Rendering was cancelled (page/scale changed) or failed mid-flight.
     }
-  }, [pdfDoc, page, scale])
+  }, [pdfDoc, readerMode, page, scale])
 
   useEffect(() => {
-    if (!pdfDoc) return
+    if (!pdfDoc || readerMode !== 'single') return
     // Render after paint so the canvas/text-layer refs have final layout.
     const frame = requestAnimationFrame(() => {
       void renderPage()
     })
     return () => cancelAnimationFrame(frame)
-  }, [pdfDoc, renderPage])
+  }, [pdfDoc, readerMode, renderPage])
 
   /* ------------------------------ Selection ------------------------------ */
   const pointerDownRef = useRef(false)
@@ -736,13 +752,19 @@ export default function PdfViewer({
       : pageTextRef.current
   }
 
+  const suppressTimerRef = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    return () => window.clearTimeout(suppressTimerRef.current)
+  }, [])
+
   function openDefinition(rawText: string, contextPageText: string, anchor: AnchorRect) {
     const word = firstWordOf(rawText)
     const duplicate = noteDefine(word)
     // Always clear the native selection/editor first, even for a duplicate
     // define (e.g. a synthesized dblclick after double-tap-to-define).
     suppressClickRef.current = true
-    window.setTimeout(() => {
+    window.clearTimeout(suppressTimerRef.current)
+    suppressTimerRef.current = window.setTimeout(() => {
       suppressClickRef.current = false
     }, 900)
     window.getSelection()?.removeAllRanges()
@@ -1118,13 +1140,22 @@ export default function PdfViewer({
       continuousScrollRafRef.current = undefined
       const container = scrollRef.current
       if (!container) return
-      const containerTop = container.getBoundingClientRect().top
-      let current = 1
-      container.querySelectorAll<HTMLElement>('[data-pdf-page]').forEach((el) => {
-        if (el.getBoundingClientRect().top <= containerTop + 140) {
-          current = Number(el.dataset.pdfPage ?? 1)
+      const pages = container.querySelectorAll<HTMLElement>('[data-pdf-page]')
+      if (pages.length === 0) return
+      const threshold = container.getBoundingClientRect().top + 140
+      let lo = 0
+      let hi = pages.length - 1
+      let currentIdx = 0
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1
+        if (pages[mid].getBoundingClientRect().top <= threshold) {
+          currentIdx = mid
+          lo = mid + 1
+        } else {
+          hi = mid - 1
         }
-      })
+      }
+      const current = Number(pages[currentIdx]?.dataset.pdfPage ?? 1)
       if (current !== lastSyncedPageRef.current) {
         // Mark as synced first so the page-prop effect below doesn't fight
         // the user's own scrolling by re-scrolling to the same page.

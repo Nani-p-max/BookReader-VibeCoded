@@ -36,9 +36,9 @@ export async function parseDocx(blob: Blob, fallbackTitle: string): Promise<Pars
       node.nodeType === 1 && (element.tagName === 'H1' || element.tagName === 'H2')
     if (isHeading) {
       flush()
-      currentTitle = element.textContent?.replace(/\s+/g, ' ').trim() || currentTitle
+      currentTitle = element.textContent?.replace(/\s+/g, ' ').trim() || fallbackTitle || 'Document'
     }
-    currentNode.appendChild(node.cloneNode(true))
+    currentNode.appendChild(node)
   }
   flush()
 

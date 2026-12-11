@@ -74,7 +74,9 @@ export async function parseLibraryBackupZip(source: Blob): Promise<ParsedBackup>
   const files = new Map<string, Blob>()
   for (const [path, content] of Object.entries(entries)) {
     if (!path.startsWith('files/')) continue
-    const id = path.slice('files/'.length).split('.')[0] ?? ''
+    const fileName = path.slice('files/'.length)
+    const dotIdx = fileName.lastIndexOf('.')
+    const id = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName
     if (!id) continue
     files.set(id, new Blob([content as BlobPart], { type: 'application/octet-stream' }))
   }

@@ -11,7 +11,7 @@ import type { Book, Highlight, Note } from '../types'
  */
 
 const DB_NAME = 'bookreader'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 type StoreName = 'books' | 'files' | 'highlights' | 'notes'
 
@@ -23,29 +23,64 @@ function openDb(): Promise<IDBDatabase> {
       const request = indexedDB.open(DB_NAME, DB_VERSION)
       request.onupgradeneeded = () => {
         const db = request.result
+        const tx = request.transaction
         if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' })
         if (!db.objectStoreNames.contains('files')) db.createObjectStore('files', { keyPath: 'id' })
-        if (!db.objectStoreNames.contains('highlights')) db.createObjectStore('highlights', { keyPath: 'id' })
-        if (!db.objectStoreNames.contains('notes')) db.createObjectStore('notes', { keyPath: 'id' })
+
+        const highlightsStore = db.objectStoreNames.contains('highlights')
+          ? tx?.objectStore('highlights')
+          : db.createObjectStore('highlights', { keyPath: 'id' })
+        if (highlightsStore && !highlightsStore.indexNames.contains('by_bookId')) {
+          highlightsStore.createIndex('by_bookId', 'bookId', { unique: false })
+        }
+
+        const notesStore = db.objectStoreNames.contains('notes')
+          ? tx?.objectStore('notes')
+          : db.createObjectStore('notes', { keyPath: 'id' })
+        if (notesStore && !notesStore.indexNames.contains('by_bookId')) {
+          notesStore.createIndex('by_bookId', 'bookId', { unique: false })
+        }
       }
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        const db = request.result
+        db.onversionchange = () => {
+          db.close()
+          dbPromise = null
+        }
+        resolve(db)
+      }
+      request.onerror = () => {
+        dbPromise = null
+        reject(request.error)
+      }
+      request.onblocked = () => {
+        dbPromise = null
+        reject(new Error('IndexedDB open was blocked'))
+      }
     })
   }
   return dbPromise
 }
 
-function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
+function requestWithTx<T>(tx: IDBTransaction, request: IDBRequest<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
+    let result: T
+    let hasResult = false
+    request.onsuccess = () => {
+      result = request.result
+      hasResult = true
+    }
     request.onerror = () => reject(request.error)
+    tx.oncomplete = () => resolve(hasResult ? result : request.result)
+    tx.onerror = () => reject(tx.error ?? request.error)
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
   })
 }
 
 async function getAll<T>(store: StoreName): Promise<T[]> {
   const db = await openDb()
   const tx = db.transaction(store, 'readonly')
-  return requestToPromise(tx.objectStore(store).getAll() as IDBRequest<T[]>)
+  return requestWithTx(tx, tx.objectStore(store).getAll() as IDBRequest<T[]>)
 }
 
 async function put(store: StoreName, value: unknown): Promise<void> {
@@ -119,10 +154,31 @@ export async function saveBookFile(bookId: string, blob: Blob): Promise<void> {
 export async function getBookFile(bookId: string): Promise<Blob | null> {
   const db = await openDb()
   const tx = db.transaction('files', 'readonly')
-  const record = await requestToPromise(
+  const record = await requestWithTx(
+    tx,
     tx.objectStore('files').get(bookId) as IDBRequest<{ id: string; blob: Blob } | undefined>,
   )
   return record?.blob ?? null
+}
+
+function deleteByBookIdIndex(store: IDBObjectStore, bookId: string) {
+  if (store.indexNames.contains('by_bookId')) {
+    const keysReq = store.index('by_bookId').getAllKeys(IDBKeyRange.only(bookId))
+    keysReq.onsuccess = () => {
+      for (const key of keysReq.result) store.delete(key)
+    }
+    return
+  }
+  const allReq = store.getAllKeys()
+  allReq.onsuccess = () => {
+    const cursorReq = store.openCursor()
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result
+      if (!cursor) return
+      if ((cursor.value as { bookId?: string }).bookId === bookId) cursor.delete()
+      cursor.continue()
+    }
+  }
 }
 
 export async function deleteBook(bookId: string): Promise<void> {
@@ -130,24 +186,8 @@ export async function deleteBook(bookId: string): Promise<void> {
   const tx = db.transaction(['books', 'files', 'highlights', 'notes'], 'readwrite')
   tx.objectStore('books').delete(bookId)
   tx.objectStore('files').delete(bookId)
-
-  // Chain the cascading deletes inside the request callbacks so everything
-  // is queued on the same transaction before it can auto-commit.
-  const highlightsRequest = tx.objectStore('highlights').getAll() as IDBRequest<Highlight[]>
-  highlightsRequest.onsuccess = () => {
-    for (const h of highlightsRequest.result) {
-      if (h.bookId === bookId) tx.objectStore('highlights').delete(h.id)
-    }
-    const notesRequest = tx.objectStore('notes').getAll() as IDBRequest<Note[]>
-    notesRequest.onerror = () => {
-      // Transaction error handler below surfaces failures.
-    }
-    notesRequest.onsuccess = () => {
-      for (const n of notesRequest.result) {
-        if (n.bookId === bookId) tx.objectStore('notes').delete(n.id)
-      }
-    }
-  }
+  deleteByBookIdIndex(tx.objectStore('highlights'), bookId)
+  deleteByBookIdIndex(tx.objectStore('notes'), bookId)
 
   return new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve()
@@ -159,8 +199,18 @@ export async function deleteBook(bookId: string): Promise<void> {
 /* ----------------------------- Highlights ----------------------------- */
 
 export async function getHighlights(bookId?: string): Promise<Highlight[]> {
-  const highlights = await getAll<Highlight>('highlights')
-  return bookId ? highlights.filter((h) => h.bookId === bookId) : highlights
+  if (!bookId) return getAll<Highlight>('highlights')
+  const db = await openDb()
+  const tx = db.transaction('highlights', 'readonly')
+  const store = tx.objectStore('highlights')
+  if (store.indexNames.contains('by_bookId')) {
+    return requestWithTx(
+      tx,
+      store.index('by_bookId').getAll(IDBKeyRange.only(bookId)) as IDBRequest<Highlight[]>,
+    )
+  }
+  const all = await requestWithTx(tx, store.getAll() as IDBRequest<Highlight[]>)
+  return all.filter((h) => h.bookId === bookId)
 }
 
 export async function saveHighlight(highlight: Highlight): Promise<void> {
@@ -174,8 +224,18 @@ export async function deleteHighlight(highlightId: string): Promise<void> {
 /* -------------------------------- Notes -------------------------------- */
 
 export async function getNotes(bookId?: string): Promise<Note[]> {
-  const notes = await getAll<Note>('notes')
-  return bookId ? notes.filter((n) => n.bookId === bookId) : notes
+  if (!bookId) return getAll<Note>('notes')
+  const db = await openDb()
+  const tx = db.transaction('notes', 'readonly')
+  const store = tx.objectStore('notes')
+  if (store.indexNames.contains('by_bookId')) {
+    return requestWithTx(
+      tx,
+      store.index('by_bookId').getAll(IDBKeyRange.only(bookId)) as IDBRequest<Note[]>,
+    )
+  }
+  const all = await requestWithTx(tx, store.getAll() as IDBRequest<Note[]>)
+  return all.filter((n) => n.bookId === bookId)
 }
 
 export async function saveNote(note: Note): Promise<void> {

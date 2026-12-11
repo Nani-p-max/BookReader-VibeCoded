@@ -127,17 +127,24 @@ export async function parseEpub(blob: Blob): Promise<ParsedTextBook> {
 
   const objectUrls: string[] = []
   const urlCache = new Map<string, string>()
-  const makeObjectUrl = (path: string): string | null => {
+  const mimeByPath = new Map<string, string>()
+  for (const item of manifest.values()) {
+    if (item.mediaType) mimeByPath.set(resolvePath(opfPath, item.href), item.mediaType)
+  }
+
+  const makeObjectUrl = (path: string, track = true): string | null => {
     const cached = urlCache.get(path)
     if (cached) return cached
     const bytes = files.get(path)
     if (!bytes) return null
     const extension = path.split('.').pop()?.toLowerCase() ?? ''
-    const mime = MIME_BY_EXTENSION[extension]
+    const mime = MIME_BY_EXTENSION[extension] ?? mimeByPath.get(path)
     if (!mime || typeof URL.createObjectURL !== 'function') return null
     const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }))
-    urlCache.set(path, url)
-    objectUrls.push(url)
+    if (track) {
+      urlCache.set(path, url)
+      objectUrls.push(url)
+    }
     return url
   }
 
@@ -163,32 +170,45 @@ export async function parseEpub(blob: Blob): Promise<ParsedTextBook> {
     .filter(Boolean)
 
   const chapters: TextChapter[] = []
-  for (const idref of spineIds) {
-    const item = manifest.get(idref)
-    if (!item) continue
-    if (!/(xhtml|html)/i.test(item.mediaType) && !/\.(x?html?)$/i.test(item.href)) continue
-    const chapterPath = resolvePath(opfPath, item.href)
-    const bytes = files.get(chapterPath)
-    if (!bytes) continue
-    const rawHtml = strFromU8(bytes)
-    const chapterTitle =
-      navTitles.get(chapterPath) ??
-      extractHeadingTitle(rawHtml) ??
-      `Chapter ${chapters.length + 1}`
-    const html = sanitizeHtmlFragment(rawHtml, (src) => {
-      if (/^(data|blob|https?):/i.test(src)) return src
-      return makeObjectUrl(resolvePath(chapterPath, src))
-    })
-    if (html.trim()) chapters.push({ title: chapterTitle, html })
+  try {
+    for (const idref of spineIds) {
+      const item = manifest.get(idref)
+      if (!item) continue
+      if (!/(xhtml|html)/i.test(item.mediaType) && !/\.(x?html?)$/i.test(item.href)) continue
+      const chapterPath = resolvePath(opfPath, item.href)
+      const bytes = files.get(chapterPath)
+      if (!bytes) continue
+      const rawHtml = strFromU8(bytes)
+      const chapterTitle =
+        navTitles.get(chapterPath) ??
+        extractHeadingTitle(rawHtml) ??
+        `Chapter ${chapters.length + 1}`
+      const html = sanitizeHtmlFragment(rawHtml, (src) => {
+        if (/^(data|blob|https?):/i.test(src)) return src
+        return makeObjectUrl(resolvePath(chapterPath, src))
+      })
+      if (html.trim()) chapters.push({ title: chapterTitle, html })
+    }
+
+    if (chapters.length === 0) throw new Error('No readable chapters found in this EPUB')
+
+    let coverDataUrl: string | undefined
+    if (coverHref) {
+      const coverPath = resolvePath(opfPath, coverHref)
+      const existingUrl = urlCache.get(coverPath)
+      const coverUrl = existingUrl ?? makeObjectUrl(coverPath, false)
+      if (coverUrl) {
+        try {
+          coverDataUrl = await imageUrlToDataUrl(coverUrl)
+        } finally {
+          if (!existingUrl) URL.revokeObjectURL(coverUrl)
+        }
+      }
+    }
+
+    return { title, author, coverDataUrl, chapters, objectUrls }
+  } catch (err) {
+    for (const url of objectUrls) URL.revokeObjectURL(url)
+    throw err
   }
-
-  if (chapters.length === 0) throw new Error('No readable chapters found in this EPUB')
-
-  let coverDataUrl: string | undefined
-  if (coverHref) {
-    const coverUrl = makeObjectUrl(resolvePath(opfPath, coverHref))
-    if (coverUrl) coverDataUrl = await imageUrlToDataUrl(coverUrl)
-  }
-
-  return { title, author, coverDataUrl, chapters, objectUrls }
 }

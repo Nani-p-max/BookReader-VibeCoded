@@ -71,6 +71,13 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const [usingCurated, setUsingCurated] = useState(false)
   const requestIdRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const searchOpenLibrary = useCallback(async (term: string): Promise<BookWithExtras[]> => {
     const q = term.trim() || 'classic literature'
@@ -88,8 +95,8 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
     }
     return (data.docs ?? [])
       .filter((d) => d.title)
-      .map((d) => ({
-        id: 0,
+      .map((d, i) => ({
+        id: -(i + 1),
         title: d.title as string,
         authors: d.author_name ?? [],
         cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
@@ -178,9 +185,11 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
       const file = await downloadBookFile(book, ext)
       await onImportBook(file, { openAfterImport: false })
     } catch {
-      onNotify(`Download failed for "${book.title}". Please try again.`)
+      if (mountedRef.current) {
+        onNotify(`Download failed for "${book.title}". Please try again.`)
+      }
     } finally {
-      setDownloadingId(null)
+      if (mountedRef.current) setDownloadingId(null)
     }
   }
 

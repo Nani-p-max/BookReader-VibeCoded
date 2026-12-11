@@ -45,16 +45,24 @@ export function parseAiExplanationText(
   let simpleMeaning = ''
   let explanation = ''
   let exampleSentence = ''
+  let currentField: 'simple' | 'explanation' | 'example' | null = null
 
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
     const lower = trimmed.toLowerCase()
     if (lower.startsWith('simple meaning:')) {
       simpleMeaning = trimmed.slice('simple meaning:'.length).trim()
+      currentField = 'simple'
     } else if (lower.startsWith('explanation:')) {
       explanation = trimmed.slice('explanation:'.length).trim()
+      currentField = 'explanation'
     } else if (lower.startsWith('example:')) {
       exampleSentence = trimmed.slice('example:'.length).trim()
+      currentField = 'example'
+    } else if (trimmed && currentField) {
+      if (currentField === 'simple') simpleMeaning = `${simpleMeaning} ${trimmed}`.trim()
+      else if (currentField === 'explanation') explanation = `${explanation} ${trimmed}`.trim()
+      else exampleSentence = `${exampleSentence} ${trimmed}`.trim()
     }
   }
 
@@ -68,9 +76,7 @@ export function parseAiExplanationText(
 
   return {
     word,
-    explanation:
-      explanation ||
-      (fallbackEntry ? `The word "${word}" is used in this passage.` : `The word "${word}" is used in this passage.`),
+    explanation: explanation || `The word "${word}" is used in this passage.`,
     simpleMeaning: simpleMeaning || fallbackMeaning || 'No definition available',
     exampleSentence:
       (exampleSentence && exampleSentence.toLowerCase() !== 'n/a' ? exampleSentence : undefined) ??
@@ -88,6 +94,7 @@ async function fetchGemini(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
+      signal: AbortSignal.timeout(20_000),
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: { temperature: 0.7, maxOutputTokens: 500 },
@@ -106,13 +113,14 @@ async function fetchOpenAiCompatible(
   prompt: string,
   settings: AiSettings,
 ): Promise<string | null> {
-  const baseUrl = (settings.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')
+  const baseUrl = (settings.baseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '')
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers,
+    signal: AbortSignal.timeout(20_000),
     body: JSON.stringify({
       model: settings.model.trim() || 'gpt-4o-mini',
       messages: [{ role: 'user', content: prompt }],
@@ -130,6 +138,7 @@ async function fetchOpenAiCompatible(
 async function fetchAnthropic(prompt: string, settings: AiSettings): Promise<string | null> {
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal: AbortSignal.timeout(20_000),
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': settings.apiKey,

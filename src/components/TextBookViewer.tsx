@@ -170,17 +170,33 @@ export default function TextBookViewer({
   const [editing, setEditing] = useState<EditingHighlight | null>(null)
   const [fontSize, setFontSize] = useState(18)
 
+  const [prevBlob, setPrevBlob] = useState(bookBlob)
+  const [prevFormat, setPrevFormat] = useState(format)
+  if (prevBlob !== bookBlob || prevFormat !== format) {
+    setPrevBlob(bookBlob)
+    setPrevFormat(format)
+    setLoading(true)
+    setError(null)
+    setChapters([])
+    setSelection(null)
+    setEditing(null)
+  }
+
   /* -------------------------------- Loading ------------------------------- */
   useEffect(() => {
     let cancelled = false
     let objectUrls: string[] = []
+    initialScrollDoneRef.current = false
 
     ;(async () => {
       try {
         if (format === 'epub') {
           const parsed = await parseEpub(bookBlob)
+          if (cancelled) {
+            for (const url of parsed.objectUrls) URL.revokeObjectURL(url)
+            return
+          }
           objectUrls = parsed.objectUrls
-          if (cancelled) return
           setChapters(parsed.chapters)
         } else {
           const parsed = await parseDocx(bookBlob, fallbackTitle)
@@ -248,13 +264,24 @@ export default function TextBookViewer({
         progressRef.current.textContent = `${Math.round(fraction * 100)}% read`
       }
 
-      const containerTop = container.getBoundingClientRect().top
+      const chapterEls = container.querySelectorAll<HTMLElement>('[data-chapter-index]')
       let current = 0
-      container.querySelectorAll<HTMLElement>('[data-chapter-index]').forEach((el) => {
-        if (el.getBoundingClientRect().top <= containerTop + 140) {
-          current = Number(el.dataset.chapterIndex ?? 0)
+      if (chapterEls.length > 0) {
+        const threshold = container.getBoundingClientRect().top + 140
+        let lo = 0
+        let hi = chapterEls.length - 1
+        let bestIdx = 0
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1
+          if (chapterEls[mid].getBoundingClientRect().top <= threshold) {
+            bestIdx = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
         }
-      })
+        current = Number(chapterEls[bestIdx]?.dataset.chapterIndex ?? 0)
+      }
       if (current !== currentChapterRef.current) {
         setCurrentChapterBoth(current)
       }
