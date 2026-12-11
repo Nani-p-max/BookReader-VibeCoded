@@ -85,6 +85,7 @@ export default function App() {
   // sets a persisted localStorage flag so every later load (including new
   // tabs and PWA relaunches) goes straight to reading. The in-app "About"
   // button returns here anytime.
+  const [focusMode, setFocusMode] = useState(false)
   const [view, setView] = useState<'landing' | 'shelf' | 'discover' | 'app'>(() =>
     hasEnteredReader() ? 'app' : 'landing',
   )
@@ -218,6 +219,20 @@ export default function App() {
     setView('app')
     void handleImportBook(file)
   }
+
+  function enterFocusMode() {
+    setMobilePanel(null)
+    setFocusMode(true)
+  }
+
+  useEffect(() => {
+    if (!focusMode) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setFocusMode(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [focusMode])
 
   /* ------------------------------ Esc closes dict ------------------------------ */
   useEffect(() => {
@@ -721,11 +736,22 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app${focusMode ? ' focus-mode' : ''}`}>
       <a className="skip-link" href="#main-content">
         Skip to reader
       </a>
-      {view !== 'shelf' && (
+      {focusMode && (
+        <button
+          type="button"
+          className="focus-exit-btn"
+          onClick={() => setFocusMode(false)}
+          aria-label="Exit focus mode"
+          title="Exit focus mode"
+        >
+          <CloseIcon />
+        </button>
+      )}
+      {view !== 'shelf' && !focusMode && (
       <header className="app-header lh-app-header">
         <div className="lh-header-bar lh-app-bar">
         <button
@@ -878,6 +904,8 @@ export default function App() {
               onAddNoteFromSelection={handleAddNoteFromSelection}
               onAddNoteForHighlight={handleAddNoteForHighlight}
               onCopied={() => showToast('Copied to clipboard', 'success')}
+              focusMode={focusMode}
+              onEnterFocusMode={enterFocusMode}
               onDeleteHighlight={handleDeleteHighlight}
               onUpdateHighlightColor={handleRecolorHighlight}
               defaultColor={settings.defaultHighlightColor}
@@ -909,6 +937,8 @@ export default function App() {
               onAddNoteFromSelection={handleAddNoteFromSelection}
               onAddNoteForHighlight={handleAddNoteForHighlight}
               onCopied={() => showToast('Copied to clipboard', 'success')}
+              focusMode={focusMode}
+              onEnterFocusMode={enterFocusMode}
               onDeleteHighlight={handleDeleteHighlight}
               onUpdateHighlightColor={handleRecolorHighlight}
               />

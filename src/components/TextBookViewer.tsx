@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import type { AnchorRect, Highlight, HighlightColor, TextAnchor } from '../types'
 import { HIGHLIGHT_COLORS } from '../types'
@@ -33,6 +33,8 @@ interface TextBookViewerProps {
   onAddNoteFromSelection: (text: string, page: number) => void
   onAddNoteForHighlight?: (highlight: Highlight) => void
   onCopied?: () => void
+  focusMode?: boolean
+  onEnterFocusMode?: () => void
   onDeleteHighlight: (highlightId: string) => void
   onUpdateHighlightColor: (highlightId: string, color: HighlightColor) => void
 }
@@ -50,6 +52,87 @@ interface EditingHighlight {
   position: { x: number; y: number }
 }
 
+const EMPTY_HIGHLIGHTS: Highlight[] = []
+
+interface ChapterBodyProps {
+  html: string
+  highlights: Highlight[]
+}
+
+/**
+ * Wraps every text-node segment of `range` in its own <mark> for `highlight`.
+ * Splitting per text node (instead of surroundContents, which throws when
+ * the range partially selects an inline element such as <strong>) handles
+ * ranges that begin or end inside inline markup.
+ */
+function wrapRangeInMarks(body: HTMLElement, range: Range, highlight: Highlight) {
+  const segments: { node: Text; start: number; end: number }[] = []
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+  let current: Node | null
+  while ((current = walker.nextNode())) {
+    const node = current as Text
+    const start = node === range.startContainer ? range.startOffset : 0
+    const end = node === range.endContainer ? range.endOffset : node.length
+    if (start < end) segments.push({ node, start, end })
+  }
+  // Last-to-first so earlier splitText offsets remain valid.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i]
+    if (!seg) continue
+    const { node, start, end } = seg
+    if (end < node.length) node.splitText(end)
+    const mid = start > 0 ? node.splitText(start) : node
+    const mark = document.createElement('mark')
+    mark.className = `text-highlight hl-${highlight.color}`
+    mark.dataset.highlightId = highlight.id
+    mark.title = highlight.text
+    mid.parentNode?.replaceChild(mark, mid)
+    mark.appendChild(mid)
+  }
+}
+
+/**
+ * Memoized chapter body. React re-applies dangerouslySetInnerHTML on every
+ * parent re-render (a fresh object literal each render), which replaces the
+ * chapter DOM and detaches any nodes an in-progress touch selection anchors
+ * to. Memoizing on (html, highlights) keeps the DOM stable across unrelated
+ * re-renders (scroll position, selection toolbar state); highlight marks are
+ * (re)applied here whenever the chapter's highlights change.
+ */
+const ChapterBody = memo(function ChapterBody({ html, highlights }: ChapterBodyProps) {
+  const bodyRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    // Unwrap existing marks so offsets are computed on clean text.
+    body.querySelectorAll('mark[data-highlight-id]').forEach((mark) => {
+      mark.replaceWith(...Array.from(mark.childNodes))
+    })
+    body.normalize()
+    if (highlights.length === 0) return
+    const index = buildNormalizedTextIndex(body)
+    for (const highlight of highlights) {
+      if (!highlight.anchor) continue
+      const range = findRangeForAnchor(index, highlight.anchor)
+      if (!range) continue
+      try {
+        wrapRangeInMarks(body, range, highlight)
+      } catch {
+        // Overlapping highlights cannot always be wrapped; skip this one.
+      }
+    }
+  }, [html, highlights])
+
+  return (
+    <div
+      ref={bodyRef}
+      className="text-chapter-body"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
+})
+
 export default function TextBookViewer({
   bookBlob,
   format,
@@ -63,6 +146,8 @@ export default function TextBookViewer({
   onAddNoteFromSelection,
   onAddNoteForHighlight,
   onCopied,
+  focusMode = false,
+  onEnterFocusMode,
   onDeleteHighlight,
   onUpdateHighlightColor,
 }: TextBookViewerProps) {
@@ -183,43 +268,18 @@ export default function TextBookViewer({
   }, [])
 
   /* ------------------------- Highlight application ------------------------- */
-  useEffect(() => {
-    const container = scrollRef.current
-    if (!container || chapters.length === 0) return
-
-    container.querySelectorAll<HTMLElement>('[data-chapter-index]').forEach((section) => {
-      const body = section.querySelector<HTMLElement>('.text-chapter-body')
-      if (!body) return
-      const chapterIndex = Number(section.dataset.chapterIndex ?? 0)
-
-      // Unwrap existing marks so offsets are computed on clean text.
-      body.querySelectorAll('mark[data-highlight-id]').forEach((mark) => {
-        mark.replaceWith(...Array.from(mark.childNodes))
-      })
-      body.normalize()
-
-      const chapterHighlights = highlights.filter(
-        (h) => h.anchor && h.anchor.chapterIndex === chapterIndex,
-      )
-      if (chapterHighlights.length === 0) return
-
-      const index = buildNormalizedTextIndex(body)
-      for (const highlight of chapterHighlights) {
-        if (!highlight.anchor) continue
-        const range = findRangeForAnchor(index, highlight.anchor)
-        if (!range) continue
-        try {
-          const mark = document.createElement('mark')
-          mark.className = `text-highlight hl-${highlight.color}`
-          mark.dataset.highlightId = highlight.id
-          mark.title = highlight.text
-          range.surroundContents(mark)
-        } catch {
-          // Overlapping highlights cannot always be wrapped; skip this one.
-        }
-      }
-    })
-  }, [chapters, highlights])
+  // Per-chapter highlight lists with stable identities for the memoized
+  // ChapterBody components; the marking itself happens inside ChapterBody.
+  const highlightsByChapter = useMemo(() => {
+    const map = new Map<number, Highlight[]>()
+    for (const highlight of highlights) {
+      if (!highlight.anchor) continue
+      const list = map.get(highlight.anchor.chapterIndex)
+      if (list) list.push(highlight)
+      else map.set(highlight.anchor.chapterIndex, [highlight])
+    }
+    return map
+  }, [highlights])
 
   /* ------------------------------- Selection ------------------------------- */
   const pointerDownRef = useRef(false)
@@ -336,6 +396,17 @@ export default function TextBookViewer({
     }
   }, [computeSelection])
 
+  useEffect(() => {
+    if (focusMode) {
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setTocOpen(false)
+      setSelection(null)
+      setEditing(null)
+      /* eslint-enable react-hooks/set-state-in-effect */
+      clearTouchSelection()
+    }
+  }, [focusMode])
+
   function noteDefine(word: string): boolean {
     const now = performance.now()
     if (lastDefineRef.current?.word === word && now - lastDefineRef.current.at < 900) return true
@@ -350,6 +421,7 @@ export default function TextBookViewer({
     window.getSelection()?.removeAllRanges()
     setSelection(null)
     setEditing(null)
+    clearTouchSelection()
     if (duplicate) return
     onDefineWord(word, context, anchor)
   }
@@ -393,12 +465,24 @@ export default function TextBookViewer({
     }
   }, [])
 
-  /** Long-press then drag selection (touch), mirroring the PDF reader. */
+  function clearTouchSelection() {
+    touchSelectRef.current?.cleanup()
+    touchSelectRef.current = null
+    setTouchSelecting(false)
+  }
+
+  /**
+   * Long-press then drag selection (touch), mirroring the PDF reader.
+   * Synchronous per-move application (rAF is deferred during touch scroll
+   * gestures); the last applied range is snapshotted and restored on
+   * pointerup if the browser cleared the DOM selection first.
+   */
   function startTouchSelection(clientX: number, clientY: number, pointerId: number) {
     const container = scrollRef.current
     if (!container) return
     const caret = getCaretAtPoint(clientX, clientY, container)
     if (!caret) return
+    clearTouchSelection()
 
     const sel = window.getSelection()
     if (!sel) return
@@ -413,46 +497,51 @@ export default function TextBookViewer({
     const wordEnd: CaretPoint = wordRange
       ? { node: wordRange.endContainer as Text, offset: wordRange.endOffset }
       : caret
-    let rafId = 0
-    let lastX = clientX
-    let lastY = clientY
+    let lastRange: Range | null = wordRange ? wordRange.cloneRange() : null
+    let downPointerId: number | null = pointerId
+    const applyAt = (x: number, y: number) => {
+      const next = getCaretAtPoint(x, y, container)
+      if (!next) return
+      const beforeWord =
+        next.node === wordStart.node
+          ? next.offset < wordStart.offset
+          : (next.node.compareDocumentPosition(wordStart.node) &
+              Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      const range = rangeBetween(beforeWord ? wordEnd : wordStart, next)
+      if (!range) return
+      const current = window.getSelection()
+      current?.removeAllRanges()
+      current?.addRange(range)
+      lastRange = range.cloneRange()
+    }
     const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return
+      if (downPointerId === null || moveEvent.pointerId !== downPointerId) return
       moveEvent.preventDefault()
-      lastX = moveEvent.clientX
-      lastY = moveEvent.clientY
-      if (rafId) return
-      rafId = requestAnimationFrame(() => {
-        rafId = 0
-        const next = getCaretAtPoint(lastX, lastY, container)
-        if (!next) return
-        const beforeWord =
-          next.node === wordStart.node
-            ? next.offset < wordStart.offset
-            : (next.node.compareDocumentPosition(wordStart.node) &
-                Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-        const range = rangeBetween(beforeWord ? wordEnd : wordStart, next)
-        if (!range) return
-        const current = window.getSelection()
-        current?.removeAllRanges()
-        current?.addRange(range)
-      })
+      applyAt(moveEvent.clientX, moveEvent.clientY)
     }
     const onContextMenu = (ctxEvent: Event) => {
       ctxEvent.preventDefault()
     }
+    const onDown = (downEvent: PointerEvent) => {
+      if (downPointerId === null) downPointerId = downEvent.pointerId
+    }
     const onUp = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== pointerId) return
-      cleanup()
-      touchSelectRef.current = null
-      setTouchSelecting(false)
+      if (upEvent.pointerId !== downPointerId) return
+      downPointerId = null
+      const liveSel = window.getSelection()
+      if ((!liveSel || liveSel.isCollapsed || !liveSel.toString().trim()) && lastRange) {
+        liveSel?.removeAllRanges()
+        liveSel?.addRange(lastRange.cloneRange())
+      }
       computeSelection(true)
     }
     const onTouchMove = (touchEvent: TouchEvent) => {
       touchEvent.preventDefault()
+      const t = touchEvent.changedTouches[0]
+      if (t && downPointerId !== null) applyAt(t.clientX, t.clientY)
     }
     const cleanup = () => {
-      cancelAnimationFrame(rafId)
+      window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -460,6 +549,7 @@ export default function TextBookViewer({
       window.removeEventListener('contextmenu', onContextMenu, true)
     }
     touchSelectRef.current = { pointerId, wordStart, wordEnd, container, cleanup }
+    window.addEventListener('pointerdown', onDown)
     window.addEventListener('touchmove', onTouchMove, { passive: false })
     window.addEventListener('pointermove', onMove, { passive: false })
     window.addEventListener('pointerup', onUp)
@@ -473,6 +563,7 @@ export default function TextBookViewer({
     lastPointerTypeRef.current = event.pointerType
     pointerDownRef.current = true
     tapDownRef.current = { x: event.clientX, y: event.clientY, t: performance.now() }
+    if (touchSelectRef.current) return
     if (event.pointerType === 'touch' || event.pointerType === 'pen') {
       const { clientX, clientY, pointerId } = event
       window.clearTimeout(longPressTimerRef.current)
@@ -562,11 +653,19 @@ export default function TextBookViewer({
     })
     window.getSelection()?.removeAllRanges()
     setSelection(null)
+    clearTouchSelection()
   }
 
   function handleNoteFromSelection() {
     if (!selection) return
     onAddNoteFromSelection(selection.text, selection.anchor.chapterIndex + 1)
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+    clearTouchSelection()
+  }
+
+  function handleDoneSelection() {
+    clearTouchSelection()
     window.getSelection()?.removeAllRanges()
     setSelection(null)
   }
@@ -724,6 +823,20 @@ export default function TextBookViewer({
           >
             A+
           </button>
+          <button
+            type="button"
+            className="btn btn-sm focus-mode-btn"
+            onClick={onEnterFocusMode}
+            aria-label="Focus mode"
+            title="Focus mode — hide everything but the book"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 9V4h5" />
+              <path d="M20 4h-5" />
+              <path d="M4 15v5h5" />
+              <path d="M20 20h-5" />
+            </svg>
+          </button>
         </div>
       </div>
 
@@ -770,17 +883,17 @@ export default function TextBookViewer({
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
           onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerUp}
           onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
         >
           <div className="text-book-inner" style={{ fontSize }}>
             {chapters.map((chapter, i) => (
               <section key={i} className="text-chapter" data-chapter-index={i}>
                 {chapters.length > 1 && <h2 className="text-chapter-title">{chapter.title}</h2>}
-                <div
-                  className="text-chapter-body"
-                  dangerouslySetInnerHTML={{ __html: chapter.html }}
+                <ChapterBody
+                  html={chapter.html}
+                  highlights={highlightsByChapter.get(i) ?? EMPTY_HIGHLIGHTS}
                 />
               </section>
             ))}
@@ -795,6 +908,7 @@ export default function TextBookViewer({
           onNote={handleNoteFromSelection}
           onExpandSentence={selection.touch ? expandSelectionToSentence : undefined}
           onCopy={selection.touch ? () => void copySelectionText() : undefined}
+          onDone={selection.touch ? handleDoneSelection : undefined}
         />
       )}
 

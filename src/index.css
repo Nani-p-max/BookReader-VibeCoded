@@ -2908,7 +2908,7 @@ input, select, textarea {
    the page), touch targets grow, safe areas respected.
    ============================================ */
 
-@media (max-width: 900px) {
+@media (max-width: 900px), (orientation: landscape) and (max-height: 540px) {
   .header-panel-toggle { display: inline-flex; }
 
   .app-body { position: relative; }
@@ -2953,6 +2953,17 @@ input, select, textarea {
 
   .lh-app-header { height: 64px; padding: 10px 12px 0; }
   .lh-app-bar { height: 52px; }
+
+  /* Full-bleed frame in landscape: wider text column, safe-area padding */
+  .app .text-book-inner {
+    max-width: min(860px, 94vw);
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .app .pdf-scroll {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
 }
 
 @media (max-width: 640px) {
@@ -2989,3 +3000,36 @@ input, select, textarea {
   .app .highlight-toolbar { max-width: calc(100vw - 16px); }
   .discover-search .lh-btn-ink { width: 100%; justify-content: center; }
 }
+
+/* ============================================
+   Focus mode (mobile landscape): just the book + exit icon
+   ============================================ */
+
+.focus-mode-btn { display: none; }
+@media (orientation: landscape) and (max-height: 540px) {
+  .focus-mode-btn { display: inline-flex; }
+}
+
+.focus-mode .app-header,
+.focus-mode .pdf-toolbar,
+.focus-mode .side-panel { display: none !important; }
+
+.focus-exit-btn {
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  z-index: 1800;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+.focus-exit-btn svg { width: 18px; height: 18px; }
+.focus-exit-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }

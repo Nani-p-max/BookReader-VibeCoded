@@ -34,6 +34,8 @@ interface PdfViewerProps {
   onAddNoteFromSelection: (text: string, page: number) => void
   onAddNoteForHighlight?: (highlight: Highlight) => void
   onCopied?: () => void
+  focusMode?: boolean
+  onEnterFocusMode?: () => void
   onDeleteHighlight: (highlightId: string) => void
   onUpdateHighlightColor: (highlightId: string, color: HighlightColor) => void
   defaultColor?: HighlightColor
@@ -367,6 +369,8 @@ export default function PdfViewer({
   onAddNoteFromSelection,
   onAddNoteForHighlight,
   onCopied,
+  focusMode = false,
+  onEnterFocusMode,
   onDeleteHighlight,
   onUpdateHighlightColor,
   defaultColor = 'yellow',
@@ -705,6 +709,19 @@ export default function PdfViewer({
     }
   }, [readerMode, handleSelectionMouseUp])
 
+  // Entering focus mode closes drawers/popovers; App hides the chrome.
+  useEffect(() => {
+    if (focusMode) {
+      // Syncing an external mode change into local UI state (one-shot).
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setDrawer(null)
+      setSelection(null)
+      setEditing(null)
+      /* eslint-enable react-hooks/set-state-in-effect */
+      clearTouchSelection()
+    }
+  }, [focusMode])
+
   function noteDefine(word: string): boolean {
     const now = performance.now()
     if (lastDefineRef.current?.word === word && now - lastDefineRef.current.at < 900) return true
@@ -731,6 +748,7 @@ export default function PdfViewer({
     window.getSelection()?.removeAllRanges()
     setSelection(null)
     setEditing(null)
+    clearTouchSelection()
     if (duplicate) return
     const context = extractSentenceContext(contextPageText, rawText)
     onDefineWord(word, context, anchor)
@@ -773,6 +791,13 @@ export default function PdfViewer({
    * hold we anchor a caret and extend the DOM selection ourselves as the
    * finger moves. On release the usual toolbar appears.
    */
+  /** Ends a latched touch-selection session (listeners + scroll lock). */
+  function clearTouchSelection() {
+    touchSelectRef.current?.cleanup()
+    touchSelectRef.current = null
+    setTouchSelecting(false)
+  }
+
   function startTouchSelection(
     selectedPage: number,
     clientX: number,
@@ -786,6 +811,7 @@ export default function PdfViewer({
     if (!container) return
     const caret = getCaretAtPoint(clientX, clientY, container)
     if (!caret) return
+    clearTouchSelection()
 
     const sel = window.getSelection()
     if (!sel) return
@@ -803,48 +829,60 @@ export default function PdfViewer({
     const wordEnd: CaretPoint = wordRange
       ? { node: wordRange.endContainer as Text, offset: wordRange.endOffset }
       : caret
-    let rafId = 0
-    let lastX = clientX
-    let lastY = clientY
+    let lastRange: Range | null = wordRange ? wordRange.cloneRange() : null
+    let downPointerId: number | null = pointerId
+    // Synchronous per-move application: rAF callbacks are deferred during
+    // an active touch scroll gesture, so throttling through them loses moves.
+    const applyAt = (x: number, y: number) => {
+      const next = getCaretAtPoint(x, y, container)
+      if (!next) return
+      const beforeWord =
+        next.node === wordStart.node
+          ? next.offset < wordStart.offset
+          : (next.node.compareDocumentPosition(wordStart.node) &
+              Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      const range = rangeBetween(beforeWord ? wordEnd : wordStart, next)
+      if (!range) return
+      const current = window.getSelection()
+      current?.removeAllRanges()
+      current?.addRange(range)
+      lastRange = range.cloneRange()
+    }
     const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return
+      if (downPointerId === null || moveEvent.pointerId !== downPointerId) return
       moveEvent.preventDefault()
-      lastX = moveEvent.clientX
-      lastY = moveEvent.clientY
-      if (rafId) return
-      rafId = requestAnimationFrame(() => {
-        rafId = 0
-        const next = getCaretAtPoint(lastX, lastY, container)
-        if (!next) return
-        const beforeWord =
-          next.node === wordStart.node
-            ? next.offset < wordStart.offset
-            : (next.node.compareDocumentPosition(wordStart.node) &
-                Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-        const range = rangeBetween(beforeWord ? wordEnd : wordStart, next)
-        if (!range) return
-        const current = window.getSelection()
-        current?.removeAllRanges()
-        current?.addRange(range)
-      })
+      applyAt(moveEvent.clientX, moveEvent.clientY)
     }
     const onContextMenu = (ctxEvent: Event) => {
       ctxEvent.preventDefault()
     }
+    const onDown = (downEvent: PointerEvent) => {
+      if (downPointerId === null) downPointerId = downEvent.pointerId
+    }
     const onUp = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== pointerId) return
-      cleanup()
+      if (upEvent.pointerId !== downPointerId) return
+      downPointerId = null
+      // Latch: keep the session (and scroll lock) alive after finger-up so a
+      // second drag can extend the same selection. Cleared on colour/Note/
+      // Done/define via clearTouchSelection().
       const active = touchSelectRef.current
-      touchSelectRef.current = null
-      setTouchSelecting(false)
+      const liveSel = window.getSelection()
+      if ((!liveSel || liveSel.isCollapsed || !liveSel.toString().trim()) && lastRange) {
+        liveSel?.removeAllRanges()
+        liveSel?.addRange(lastRange.cloneRange())
+      }
       if (active) handleSelectionMouseUp(active.page, active.container, true)
     }
     const onTouchMove = (touchEvent: TouchEvent) => {
-      // Stop the scroll container from stealing the gesture mid-drag.
+      // Stop the scroll container from stealing the gesture mid-drag, and
+      // drive extension from touch coordinates too (pointermove may be
+      // cancelled by the browser mid-drag).
       touchEvent.preventDefault()
+      const t = touchEvent.changedTouches[0]
+      if (t && downPointerId !== null) applyAt(t.clientX, t.clientY)
     }
     const cleanup = () => {
-      cancelAnimationFrame(rafId)
+      window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -852,6 +890,7 @@ export default function PdfViewer({
       window.removeEventListener('contextmenu', onContextMenu, true)
     }
     touchSelectRef.current = { page: selectedPage, pointerId, wordStart, wordEnd, container, cleanup }
+    window.addEventListener('pointerdown', onDown)
     window.addEventListener('touchmove', onTouchMove, { passive: false })
     window.addEventListener('pointermove', onMove, { passive: false })
     window.addEventListener('pointerup', onUp)
@@ -866,6 +905,9 @@ export default function PdfViewer({
     lastPointerTypeRef.current = event.pointerType
     pointerDownRef.current = true
     tapDownRef.current = { x: event.clientX, y: event.clientY, t: performance.now() }
+    // Already latched: this touch extends the existing selection instead
+    // of starting a new long-press.
+    if (touchSelectRef.current) return
     if (event.pointerType === 'touch' || event.pointerType === 'pen') {
       const { clientX, clientY, pointerId } = event
       window.clearTimeout(longPressTimerRef.current)
@@ -952,11 +994,19 @@ export default function PdfViewer({
     })
     window.getSelection()?.removeAllRanges()
     setSelection(null)
+    clearTouchSelection()
   }
 
   function handleNoteFromSelection() {
     if (!selection) return
     onAddNoteFromSelection(selection.text, selection.page)
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+    clearTouchSelection()
+  }
+
+  function handleDoneSelection() {
+    clearTouchSelection()
     window.getSelection()?.removeAllRanges()
     setSelection(null)
   }
@@ -1142,6 +1192,7 @@ export default function PdfViewer({
       } else if (e.key === 'Escape') {
         setEditing(null)
         setSelection(null)
+        clearTouchSelection()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -1273,6 +1324,20 @@ export default function PdfViewer({
             aria-label="Zoom in"
           >
             +
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm focus-mode-btn"
+            onClick={onEnterFocusMode}
+            aria-label="Focus mode"
+            title="Focus mode — hide everything but the book"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 9V4h5" />
+              <path d="M20 4h-5" />
+              <path d="M4 15v5h5" />
+              <path d="M20 20h-5" />
+            </svg>
           </button>
         </div>
       </div>
@@ -1411,6 +1476,7 @@ export default function PdfViewer({
           onNote={handleNoteFromSelection}
           onExpandSentence={selection.touch ? expandSelectionToSentence : undefined}
           onCopy={selection.touch ? () => void copySelectionText() : undefined}
+          onDone={selection.touch ? handleDoneSelection : undefined}
         />
       )}
 

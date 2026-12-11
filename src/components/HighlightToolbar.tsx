@@ -8,6 +8,8 @@ interface HighlightToolbarProps {
   onNote?: () => void
   onExpandSentence?: () => void
   onCopy?: () => void
+  /** Touch selections only: exits latched selection mode (restores scrolling). */
+  onDone?: () => void
 }
 
 const COLOR_LABELS: Record<HighlightColor, string> = {
@@ -28,6 +30,7 @@ export function HighlightToolbar({
   onNote,
   onExpandSentence,
   onCopy,
+  onDone,
 }: HighlightToolbarProps) {
   return (
     <div
@@ -50,7 +53,7 @@ export function HighlightToolbar({
           />
         ))}
       </div>
-      {(onExpandSentence || onCopy || onNote) && <div className="toolbar-divider" />}
+      {(onExpandSentence || onCopy || onNote || onDone) && <div className="toolbar-divider" />}
       {onExpandSentence && (
         <button
           type="button"
@@ -82,6 +85,17 @@ export function HighlightToolbar({
           title="Add a note for this selection"
         >
           Note
+        </button>
+      )}
+      {onDone && (
+        <button
+          type="button"
+          className="toolbar-action"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onDone}
+          title="Finish selecting (restores scrolling)"
+        >
+          Done
         </button>
       )}
     </div>
