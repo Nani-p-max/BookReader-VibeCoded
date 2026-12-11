@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { downloadBookFile, type DownloadableBook } from '../utils/download-book'
+import { downloadBookFile } from '../utils/download-book'
+import {
+  buildGutendexSearchUrl,
+  displayAuthor,
+  fetchCatalogPage,
+  type CatalogBook,
+} from '../utils/discover-catalog'
 
 interface DiscoverPageProps {
   onImportBook: (file: File, opts?: { openAfterImport?: boolean }) => Promise<boolean>
@@ -8,188 +14,211 @@ interface DiscoverPageProps {
   onNotify: (message: string, kind?: 'error' | 'success') => void
 }
 
-interface GutendexBook {
-  id: number
-  title: string
-  authors: { name: string }[]
-  subjects?: string[]
-  download_count?: number
-  formats: Record<string, string>
-}
-
-interface GutendexResponse {
-  results: GutendexBook[]
-  next: string | null
-}
-
-const CURATED: DownloadableBook[] = [
-  { id: 1342, title: 'Pride and Prejudice', authors: ['Austen, Jane'] },
-  { id: 11, title: "Alice's Adventures in Wonderland", authors: ['Carroll, Lewis'] },
-  { id: 84, title: 'Frankenstein; or, The Modern Prometheus', authors: ['Shelley, Mary Wollstonecraft'] },
-  { id: 1661, title: 'The Adventures of Sherlock Holmes', authors: ['Doyle, Arthur Conan'] },
-  { id: 2701, title: 'Moby Dick; or, The Whale', authors: ['Melville, Herman'] },
-  { id: 345, title: 'Dracula', authors: ['Stoker, Bram'] },
-  { id: 174, title: 'The Picture of Dorian Gray', authors: ['Wilde, Oscar'] },
-  { id: 98, title: 'A Tale of Two Cities', authors: ['Dickens, Charles'] },
+const POPULAR_SEARCHES = [
+  'Jane Austen',
+  'Sherlock Holmes',
+  'Science fiction',
+  'Philosophy',
+  'Mark Twain',
+  'Poetry',
 ]
 
-const POPULAR_SEARCHES = ['Jane Austen', 'Sherlock Holmes', 'Science fiction', 'Philosophy', 'Mark Twain', 'Poetry']
+function BookCover({
+  cover,
+  title,
+  author,
+}: {
+  cover?: string
+  title: string
+  author?: string
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const showImage = Boolean(cover && failedUrl !== cover)
 
-/** "Austen, Jane" -> "Jane Austen" for display. */
-function displayAuthor(name: string): string {
-  if (name.includes(',')) {
-    const [last, rest] = name.split(',').map((s) => s.trim())
-    return `${rest} ${last}`.trim()
-  }
-  return name
+  return (
+    <div className="discover-cover">
+      {showImage ? (
+        <img
+          src={cover}
+          alt=""
+          loading="lazy"
+          onError={() => {
+            if (cover) setFailedUrl(cover)
+          }}
+          onLoad={(e) => {
+            // Open Library can serve a 1x1 blank placeholder GIF when a cover is missing.
+            if (
+              cover &&
+              (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1)
+            ) {
+              setFailedUrl(cover)
+            }
+          }}
+        />
+      ) : (
+        <div className="discover-cover-generated">
+          <span className="discover-cover-title">{title}</span>
+          <span className="discover-cover-author">{author ? displayAuthor(author) : ''}</span>
+        </div>
+      )}
+    </div>
+  )
 }
-
-function toDownloadable(book: GutendexBook): DownloadableBook & { epubUrl?: string; pdfUrl?: string; cover?: string; subjects: string[]; downloads?: number } {
-  const epubKey = Object.keys(book.formats).find((k) => k.startsWith('text/epub'))
-  const pdfKey = Object.keys(book.formats).find((k) => k.startsWith('application/pdf'))
-  return {
-    id: book.id,
-    title: book.title,
-    authors: book.authors.map((a) => a.name),
-    epubUrl: epubKey ? book.formats[epubKey] : undefined,
-    pdfUrl: pdfKey ? book.formats[pdfKey] : undefined,
-    cover: book.formats['image/jpeg'],
-    subjects: book.subjects ?? [],
-    downloads: book.download_count,
-  }
-}
-
-type BookWithExtras = ReturnType<typeof toDownloadable>
 
 export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: DiscoverPageProps) {
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<BookWithExtras[]>([])
+  const [committedQuery, setCommittedQuery] = useState('')
+  const [results, setResults] = useState<CatalogBook[]>([])
   const [nextUrl, setNextUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [downloadingId, setDownloadingId] = useState<string | null>(null)
-  const [usingCurated, setUsingCurated] = useState(false)
+  const [failedLoadMore, setFailedLoadMore] = useState(false)
+  const [downloadingKeys, setDownloadingKeys] = useState<Set<string>>(() => new Set())
+
   const requestIdRef = useRef(0)
+  const catalogAbortRef = useRef<AbortController | null>(null)
+  const inFlightDownloadsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
+
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      catalogAbortRef.current?.abort()
     }
   }, [])
 
-  const searchOpenLibrary = useCallback(async (term: string): Promise<BookWithExtras[]> => {
-    const q = term.trim() || 'classic literature'
-    const params = new URLSearchParams({
-      q,
-      fields: 'title,author_name,cover_i,subject',
-      limit: '24',
-    })
-    const response = await fetch(`https://openlibrary.org/search.json?${params.toString()}`, {
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!response.ok) throw new Error('Open Library search failed')
-    const data = (await response.json()) as {
-      docs?: { title?: string; author_name?: string[]; cover_i?: number; subject?: string[] }[]
-    }
-    return (data.docs ?? [])
-      .filter((d) => d.title)
-      .map((d, i) => ({
-        id: -(i + 1),
-        title: d.title as string,
-        authors: d.author_name ?? [],
-        cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
-        subjects: d.subject ?? [],
-        downloads: undefined,
-      }))
-  }, [])
-
-  const fetchBooks = useCallback(async (url: string, append: boolean, term = '') => {
+  const runSearch = useCallback(async (term: string) => {
+    const cleanTerm = term.trim()
+    catalogAbortRef.current?.abort()
+    const controller = new AbortController()
+    catalogAbortRef.current = controller
     const requestId = ++requestIdRef.current
-    if (append) setLoadingMore(true)
-    else setLoading(true)
+
+    setCommittedQuery(cleanTerm)
+    setLoading(true)
+    setLoadingMore(false)
+    setNextUrl(null)
+    setFailedLoadMore(false)
+    setError(null)
+
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (!response.ok) throw new Error(`Catalog request failed (${response.status})`)
-      const data = (await response.json()) as GutendexResponse
-      if (requestId !== requestIdRef.current) return
-      const mapped = data.results.map(toDownloadable)
-      setResults((prev) => {
-        if (!append) return mapped
-        const seen = new Set(prev.map((b) => b.id))
-        return [...prev, ...mapped.filter((b) => !seen.has(b.id))]
+      const page = await fetchCatalogPage(buildGutendexSearchUrl(cleanTerm), {
+        append: false,
+        term: cleanTerm,
+        signal: controller.signal,
       })
-      setNextUrl(data.next)
-      setError(null)
-      setUsingCurated(false)
+      if (!mountedRef.current || requestId !== requestIdRef.current) return
+      setResults(page.books)
+      setNextUrl(page.nextUrl)
+      setError(page.warning)
     } catch {
-      if (requestId !== requestIdRef.current) return
-      if (!append) {
-        try {
-          const olResults = await searchOpenLibrary(term)
-          if (olResults.length > 0 && requestId === requestIdRef.current) {
-            setResults(olResults)
-            setNextUrl(null)
-            setUsingCurated(false)
-            setError('Project Gutenberg catalog is unreachable right now — showing Open Library results instead.')
-            return
-          }
-          throw new Error('no results')
-        } catch {
-          if (requestId !== requestIdRef.current) return
-          setUsingCurated(true)
-          setResults(
-            CURATED.map((b) => ({ ...b, subjects: [], downloads: undefined, cover: undefined })),
-          )
-          setNextUrl(null)
-          setError('Could not reach the online catalogs. Showing a few classics you can still download.')
-        }
-      } else {
-        setError('Could not load more books. Please try again.')
+      if (!mountedRef.current || requestId !== requestIdRef.current || controller.signal.aborted) {
+        return
       }
+      setError('Could not load the book catalog. Please try again.')
     } finally {
-      if (requestId === requestIdRef.current) {
+      if (mountedRef.current && requestId === requestIdRef.current) {
         setLoading(false)
         setLoadingMore(false)
       }
     }
-  }, [searchOpenLibrary])
+  }, [])
 
-  const search = useCallback(
-    (term: string, append = false) => {
-      const params = new URLSearchParams({ languages: 'en', page: '1' })
-      if (term.trim()) params.set('search', term.trim())
-      else params.set('sort', 'popular')
-      void fetchBooks(`https://gutendex.com/books/?${params.toString()}`, append, term)
-    },
-    [fetchBooks],
-  )
+  const handleLoadMore = useCallback(async () => {
+    if (!nextUrl || loading || loadingMore) return
+    const targetUrl = nextUrl
+
+    catalogAbortRef.current?.abort()
+    const controller = new AbortController()
+    catalogAbortRef.current = controller
+    const requestId = ++requestIdRef.current
+
+    setLoadingMore(true)
+    setFailedLoadMore(false)
+
+    try {
+      const page = await fetchCatalogPage(targetUrl, {
+        append: true,
+        term: committedQuery,
+        signal: controller.signal,
+      })
+      if (!mountedRef.current || requestId !== requestIdRef.current) return
+      setResults((prev) => {
+        const seen = new Set(prev.map((b) => b.uid))
+        return [...prev, ...page.books.filter((b) => !seen.has(b.uid))]
+      })
+      setNextUrl(page.nextUrl)
+      setError(null)
+    } catch {
+      if (!mountedRef.current || requestId !== requestIdRef.current || controller.signal.aborted) {
+        return
+      }
+      setFailedLoadMore(true)
+      setError('Could not load more books. Please try again.')
+    } finally {
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setLoadingMore(false)
+      }
+    }
+  }, [committedQuery, loading, loadingMore, nextUrl])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      search('')
+      void runSearch('')
     })
     return () => cancelAnimationFrame(frame)
-  }, [search])
+  }, [runSearch])
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault()
-    search(query)
+    void runSearch(query)
   }
 
-  async function handleDownload(book: BookWithExtras, ext: 'epub' | 'pdf') {
-    const key = `${book.id}-${ext}`
-    setDownloadingId(key)
+  function handleRetry() {
+    if (failedLoadMore && nextUrl) {
+      void handleLoadMore()
+    } else {
+      void runSearch(committedQuery)
+    }
+  }
+
+  async function handleDownload(book: CatalogBook, ext: 'epub' | 'pdf') {
+    const formatUrl = ext === 'epub' ? book.epubUrl : book.pdfUrl
+    if (!formatUrl && book.id <= 0) return
+
+    const key = `${book.uid}:${ext}`
+    if (inFlightDownloadsRef.current.has(key)) return
+    inFlightDownloadsRef.current.add(key)
+
+    setDownloadingKeys((prev) => {
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+
     try {
       const file = await downloadBookFile(book, ext)
+      if (!mountedRef.current) return
       await onImportBook(file, { openAfterImport: false })
-    } catch {
+    } catch (err) {
       if (mountedRef.current) {
-        onNotify(`Download failed for "${book.title}". Please try again.`)
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : `Download failed for "${book.title}". Please try again.`
+        onNotify(detail, 'error')
       }
     } finally {
-      if (mountedRef.current) setDownloadingId(null)
+      inFlightDownloadsRef.current.delete(key)
+      if (mountedRef.current) {
+        setDownloadingKeys((prev) => {
+          const next = new Set(prev)
+          next.delete(key)
+          return next
+        })
+      }
     }
   }
 
@@ -215,35 +244,46 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
             placeholder="Search by title or author…"
             aria-label="Search books"
           />
-          <button type="submit" className="lh-btn-ink" disabled={loading}>
-            {loading ? 'Searching…' : 'Search'}
+          <button
+            type="submit"
+            className="lh-btn-ink"
+            disabled={loading && query.trim() === committedQuery}
+          >
+            {loading && query.trim() === committedQuery ? 'Searching…' : 'Search'}
           </button>
         </form>
 
         <div className="discover-chips" aria-label="Popular searches">
-          {POPULAR_SEARCHES.map((term) => (
-            <button
-              key={term}
-              type="button"
-              className="discover-chip"
-              onClick={() => {
-                setQuery(term)
-                search(term)
-              }}
-            >
-              {term}
-            </button>
-          ))}
+          {POPULAR_SEARCHES.map((term) => {
+            const active = committedQuery.toLowerCase() === term.toLowerCase()
+            return (
+              <button
+                key={term}
+                type="button"
+                className="discover-chip"
+                aria-pressed={active}
+                onClick={() => {
+                  setQuery(term)
+                  void runSearch(term)
+                }}
+              >
+                {term}
+              </button>
+            )
+          })}
         </div>
 
         {error && (
           <div className="discover-error" role="alert">
             <span>{error}</span>
-            {!usingCurated && (
-              <button type="button" className="lh-btn-ghost" onClick={() => search(query)}>
-                Retry
-              </button>
-            )}
+            <button
+              type="button"
+              className="lh-btn-ghost"
+              disabled={loading || loadingMore}
+              onClick={handleRetry}
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -258,26 +298,34 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
             ))}
           </div>
         ) : results.length === 0 ? (
-          <p className="discover-empty">No books matched your search. Try another title or author.</p>
+          <div className="discover-empty">
+            <p>No books matched your search. Try another title or author.</p>
+            {committedQuery && (
+              <button
+                type="button"
+                className="lh-btn-ghost"
+                onClick={() => {
+                  setQuery('')
+                  void runSearch('')
+                }}
+              >
+                Show popular classics
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="discover-grid">
               {results.map((book) => {
-                const busyEpub = downloadingId === `${book.id}-epub`
-                const busyPdf = downloadingId === `${book.id}-pdf`
-                const busy = busyEpub || busyPdf
+                const busyEpub = downloadingKeys.has(`${book.uid}:epub`)
+                const busyPdf = downloadingKeys.has(`${book.uid}:pdf`)
+                const busyBook = busyEpub || busyPdf
+                const hasEpub = Boolean(book.epubUrl)
+                const hasPdf = Boolean(book.pdfUrl)
+
                 return (
-                  <article key={book.id} className="discover-card">
-                    <div className="discover-cover">
-                      {book.cover ? (
-                        <img src={book.cover} alt="" loading="lazy" />
-                      ) : (
-                        <div className="discover-cover-generated">
-                          <span className="discover-cover-title">{book.title}</span>
-                          <span className="discover-cover-author">{book.authors[0] ? displayAuthor(book.authors[0]) : ''}</span>
-                        </div>
-                      )}
-                    </div>
+                  <article key={book.uid} className="discover-card">
+                    <BookCover cover={book.cover} title={book.title} author={book.authors[0]} />
                     <div className="discover-card-body">
                       <h3 title={book.title}>{book.title}</h3>
                       <p className="discover-author">
@@ -298,22 +346,24 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
                       <div className="discover-actions">
                         <button
                           type="button"
-                          className="lh-btn-ink discover-download-btn"
-                          disabled={busy}
+                          className={`${hasEpub || !hasPdf ? 'lh-btn-ink' : 'lh-btn-ghost'} discover-download-btn`}
+                          disabled={busyBook || !hasEpub}
+                          data-busy={busyEpub ? 'true' : undefined}
+                          title={!hasEpub ? 'EPUB not available for this edition' : undefined}
                           onClick={() => void handleDownload(book, 'epub')}
                         >
                           {busyEpub ? 'Downloading…' : 'EPUB'}
                         </button>
-                        {book.pdfUrl && (
-                          <button
-                            type="button"
-                            className="lh-btn-ghost discover-download-btn"
-                            disabled={busy}
-                            onClick={() => void handleDownload(book, 'pdf')}
-                          >
-                            {busyPdf ? 'Downloading…' : 'PDF'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className={`${!hasEpub && hasPdf ? 'lh-btn-ink' : 'lh-btn-ghost'} discover-download-btn`}
+                          disabled={busyBook || !hasPdf}
+                          data-busy={busyPdf ? 'true' : undefined}
+                          title={!hasPdf ? 'PDF not available for this edition' : undefined}
+                          onClick={() => void handleDownload(book, 'pdf')}
+                        >
+                          {busyPdf ? 'Downloading…' : 'PDF'}
+                        </button>
                       </div>
                     </div>
                   </article>
@@ -327,7 +377,7 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
                   type="button"
                   className="lh-btn-ghost"
                   disabled={loadingMore}
-                  onClick={() => void fetchBooks(nextUrl, true)}
+                  onClick={() => void handleLoadMore()}
                 >
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
@@ -338,9 +388,14 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
 
         <p className="discover-foot">
           Books are free, public-domain editions from{' '}
-          <a href="https://www.gutenberg.org" target="_blank" rel="noreferrer">Project Gutenberg</a>{' '}
-          and <a href="https://standardebooks.org" target="_blank" rel="noreferrer">Standard Ebooks</a>.
-          Downloads go straight into your local library — no account, nothing leaves this device
+          <a href="https://www.gutenberg.org" target="_blank" rel="noreferrer">
+            Project Gutenberg
+          </a>{' '}
+          and{' '}
+          <a href="https://standardebooks.org" target="_blank" rel="noreferrer">
+            Standard Ebooks
+          </a>
+          . Downloads go straight into your local library — no account, nothing leaves this device
           afterwards.
         </p>
       </div>
