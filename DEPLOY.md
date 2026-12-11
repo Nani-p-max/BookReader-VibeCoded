@@ -10,7 +10,15 @@ hosting problem — plus the optional serverless download proxy later.
 1. Push this repo to GitHub.
 2. Cloudflare dashboard → Workers & Pages → Create → Pages → Connect to Git.
 3. Build settings: framework preset **Vite**, build command `npm run build`,
-   output directory `dist`.
+   output directory `dist`. (Do **not** put `npx wrangler deploy` in the
+   Pages build command — Pages builds and deploys for you.)
+
+Alternatively, deploy from your machine with Wrangler (Workers Static Assets):
+
+```bash
+npx wrangler login   # once, opens your browser
+npm run deploy       # builds, then `wrangler deploy` using wrangler.jsonc
+```
 4. You get a free `https://<your-choice>.pages.dev` URL with HTTPS. Pick an
    education-flavoured name, e.g. `openbookreader.pages.dev`,
    `bookreader-edu.pages.dev`, or `myshelfreader.pages.dev` (first come,
