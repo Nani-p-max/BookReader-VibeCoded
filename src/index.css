@@ -2073,6 +2073,11 @@ input, select, textarea {
   transition: background-color 0.2s, color 0.2s;
 }
 .discover-chip:hover { background: var(--lh-tag); color: var(--lh-ink); }
+.discover-chip[aria-pressed="true"] {
+  background: var(--lh-ink);
+  color: var(--lh-bg);
+  border-color: var(--lh-ink);
+}
 
 .discover-error {
   display: flex;
@@ -2157,7 +2162,8 @@ input, select, textarea {
 .discover-downloads { margin: 0; font-size: 12.5px; color: #999; font-variant-numeric: tabular-nums; }
 .discover-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; }
 .discover-download-btn { height: 38px; padding: 0 16px; font-size: 13.5px; }
-.discover-download-btn:disabled { opacity: 0.55; cursor: wait; }
+.discover-download-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.discover-download-btn[data-busy="true"] { opacity: 0.7; cursor: wait; }
 
 .discover-skeleton { pointer-events: none; }
 .discover-skeleton-cover { aspect-ratio: 2 / 3; background: linear-gradient(100deg, #eee 40%, #f7f7f7 50%, #eee 60%); background-size: 200% 100%; animation: discover-shimmer 1.4s infinite; }
@@ -2168,7 +2174,16 @@ input, select, textarea {
   to { background-position: -80% 0; }
 }
 
-.discover-empty { margin-top: 40px; color: var(--lh-muted); font-size: 15px; }
+.discover-empty {
+  margin-top: 40px;
+  color: var(--lh-muted);
+  font-size: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+.discover-empty p { margin: 0; }
 .discover-more-row { display: flex; justify-content: center; margin-top: 28px; }
 .discover-foot { margin-top: 44px; color: #999; font-size: 13px; line-height: 1.6; max-width: 70ch; }
 .discover-foot a { color: #555; text-underline-offset: 3px; }
