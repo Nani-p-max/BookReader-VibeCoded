@@ -5,6 +5,7 @@ import { HIGHLIGHT_COLORS } from '../types'
 import { HighlightToolbar } from './HighlightToolbar'
 import { CloseIcon } from './icons'
 import type { TextChapter } from '../utils/html'
+import { paginateChapterHtml } from '../utils/book-paginate'
 import { parseEpub } from '../utils/epub'
 import { parseDocx } from '../utils/docx'
 import { extractSentenceContext, firstWordOf } from '../utils/text'
@@ -172,10 +173,10 @@ export default function TextBookViewer({
 
   // Focus-mode paginated real-book state
   const focusWrapRef = useRef<HTMLDivElement>(null)
-  const focusColsRef = useRef<HTMLDivElement>(null)
   const focusTouchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const focusPinchRef = useRef<{ dist: number; startSize: number } | null>(null)
   const pendingLastPageRef = useRef(false)
-  const [focusWrapWidth, setFocusWrapWidth] = useState(320)
+  const [focusWrapSize, setFocusWrapSize] = useState({ width: 320, height: 520 })
   const [isSpread, setIsSpread] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -183,14 +184,27 @@ export default function TextBookViewer({
       window.innerWidth >= 480,
   )
   const [focusBookPage, setFocusBookPage] = useState(0)
-  const [focusTotalPages, setFocusTotalPages] = useState(1)
   const [turnAnim, setTurnAnim] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null)
 
-  const focusSpineGap = isSpread ? 52 : 28
+  const focusSpineGap = isSpread ? 48 : 0
   const focusColWidth = isSpread
-    ? Math.max(140, (focusWrapWidth - focusSpineGap) / 2)
-    : focusWrapWidth
-  const alignedFocusPage = isSpread ? focusBookPage - (focusBookPage % 2) : focusBookPage
+    ? Math.max(140, (focusWrapSize.width - focusSpineGap) / 2)
+    : focusWrapSize.width
+
+  const focusChapterPages = useMemo(() => {
+    if (!focusMode) return ['']
+    const ch = chapters[currentChapter]
+    if (!ch) return ['']
+    return paginateChapterHtml(ch.html, chapters.length > 1 ? ch.title : undefined, {
+      width: focusColWidth,
+      height: focusWrapSize.height,
+      fontSize,
+    })
+  }, [focusMode, chapters, currentChapter, focusColWidth, focusWrapSize.height, fontSize])
+
+  const focusTotalPages = focusChapterPages.length
+  const clampedFocusPage = Math.min(focusBookPage, Math.max(0, focusTotalPages - 1))
+  const alignedFocusPage = isSpread ? clampedFocusPage - (clampedFocusPage % 2) : clampedFocusPage
 
   const [prevBlob, setPrevBlob] = useState(bookBlob)
   const [prevFormat, setPrevFormat] = useState(format)
@@ -473,14 +487,17 @@ export default function TextBookViewer({
     }
   }, [focusMode])
 
-  // Measure the focus-mode column viewport and recalculate total pages in chapter.
+  // Measure the focus-mode page viewport (width + height) for sentence-bounded pagination.
   useEffect(() => {
     if (!focusMode) return
     const wrap = focusWrapRef.current
     if (!wrap) return
     const measure = () => {
       const w = wrap.clientWidth
-      if (w > 0) setFocusWrapWidth(w)
+      const h = wrap.clientHeight
+      if (w > 0 && h > 0) {
+        setFocusWrapSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
+      }
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -489,23 +506,13 @@ export default function TextBookViewer({
   }, [focusMode, isSpread, chapters.length])
 
   useEffect(() => {
-    if (!focusMode) return
-    const cols = focusColsRef.current
-    if (!cols) return
-    const frame = requestAnimationFrame(() => {
-      const stride = focusColWidth + focusSpineGap
-      const total = Math.max(1, Math.round((cols.scrollWidth + focusSpineGap) / stride))
-      setFocusTotalPages(total)
-      if (pendingLastPageRef.current) {
-        pendingLastPageRef.current = false
-        const lastIdx = isSpread ? total - 1 - ((total - 1) % 2) : total - 1
-        setFocusBookPage(Math.max(0, lastIdx))
-      } else {
-        setFocusBookPage((p) => Math.min(p, total - 1))
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [focusMode, isSpread, currentChapter, fontSize, focusColWidth, focusSpineGap, chapters])
+    if (!focusMode || !pendingLastPageRef.current) return
+    pendingLastPageRef.current = false
+    const lastIdx = isSpread
+      ? focusTotalPages - 1 - ((focusTotalPages - 1) % 2)
+      : focusTotalPages - 1
+    setFocusBookPage(Math.max(0, lastIdx))
+  }, [focusMode, isSpread, focusTotalPages, currentChapter])
 
   const triggerTurn = useCallback((dir: 'next' | 'prev') => {
     setTurnAnim((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }))
@@ -1030,10 +1037,37 @@ export default function TextBookViewer({
             <article
               className={`book-focus-page${isSpread ? ' is-spread' : ''}`}
               onTouchStart={(e) => {
-                const t = e.touches[0]
-                if (t) focusTouchStartRef.current = { x: t.clientX, y: t.clientY }
+                if (e.touches.length === 2) {
+                  const a = e.touches[0]
+                  const b = e.touches[1]
+                  if (a && b) {
+                    focusPinchRef.current = {
+                      dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+                      startSize: fontSize,
+                    }
+                    focusTouchStartRef.current = null
+                  }
+                  return
+                }
+                if (e.touches.length === 1 && !focusPinchRef.current) {
+                  const t = e.touches[0]
+                  if (t) focusTouchStartRef.current = { x: t.clientX, y: t.clientY }
+                }
+              }}
+              onTouchMove={(e) => {
+                if (e.touches.length !== 2 || !focusPinchRef.current) return
+                const a = e.touches[0]
+                const b = e.touches[1]
+                if (!a || !b || focusPinchRef.current.dist <= 0) return
+                const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+                const ratio = dist / focusPinchRef.current.dist
+                setFontSize(Math.min(28, Math.max(13, Math.round(focusPinchRef.current.startSize * ratio))))
               }}
               onTouchEnd={(e) => {
+                if (focusPinchRef.current) {
+                  if (e.touches.length < 2) focusPinchRef.current = null
+                  return
+                }
                 const start = focusTouchStartRef.current
                 focusTouchStartRef.current = null
                 if (!start) return
@@ -1073,28 +1107,31 @@ export default function TextBookViewer({
                   {chapters.length > 1 ? `Ch. ${currentChapter + 1}/${chapters.length}` : ''}
                 </span>
               </header>
-              <div className="book-focus-columns-wrap" ref={focusWrapRef}>
+              <div className="book-focus-spread-grid" ref={focusWrapRef}>
                 <div
-                  ref={focusColsRef}
-                  className="book-focus-columns"
+                  className="book-focus-leaf"
                   data-chapter-index={currentChapter}
-                  style={{
-                    fontSize,
-                    columnWidth: `${focusColWidth}px`,
-                    columnGap: `${focusSpineGap}px`,
-                    transform: `translate3d(-${alignedFocusPage * (focusColWidth + focusSpineGap)}px, 0, 0)`,
-                  }}
+                  style={{ fontSize }}
                 >
-                  {chapters[currentChapter] && (
-                    <>
-                      {chapters.length > 1 && <h2>{chapters[currentChapter].title}</h2>}
+                  <ChapterBody
+                    html={focusChapterPages[alignedFocusPage] ?? ''}
+                    highlights={highlightsByChapter.get(currentChapter) ?? EMPTY_HIGHLIGHTS}
+                  />
+                </div>
+                {isSpread && (
+                  <div
+                    className="book-focus-leaf"
+                    data-chapter-index={currentChapter}
+                    style={{ fontSize }}
+                  >
+                    {alignedFocusPage + 1 < focusTotalPages ? (
                       <ChapterBody
-                        html={chapters[currentChapter].html}
+                        html={focusChapterPages[alignedFocusPage + 1] ?? ''}
                         highlights={highlightsByChapter.get(currentChapter) ?? EMPTY_HIGHLIGHTS}
                       />
-                    </>
-                  )}
-                </div>
+                    ) : null}
+                  </div>
+                )}
               </div>
               <footer className="book-focus-footer">
                 <span>
@@ -1119,6 +1156,25 @@ export default function TextBookViewer({
                 </span>
               </footer>
             </article>
+            <div className="focus-zoom-bar" role="group" aria-label="Text zoom controls">
+              <button
+                type="button"
+                disabled={fontSize <= 13}
+                onClick={() => setFontSize((s) => Math.max(13, s - 1))}
+                aria-label="Decrease text size"
+              >
+                A−
+              </button>
+              <span>{fontSize}px</span>
+              <button
+                type="button"
+                disabled={fontSize >= 28}
+                onClick={() => setFontSize((s) => Math.min(28, s + 1))}
+                aria-label="Increase text size"
+              >
+                A+
+              </button>
+            </div>
           </div>
         ) : (
           <div

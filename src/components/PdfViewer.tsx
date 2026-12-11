@@ -744,7 +744,59 @@ export default function PdfViewer({
   }, [readerMode, isFocusSpread, handleSelectionMouseUp])
 
   const pdfTouchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const pdfPinchRef = useRef<{ dist: number; startScale: number } | null>(null)
   const [pdfTurnAnim, setPdfTurnAnim] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null)
+
+  function handleFocusTouchStart(e: React.TouchEvent) {
+    if (!focusMode) return
+    if (e.touches.length === 2) {
+      const a = e.touches[0]
+      const b = e.touches[1]
+      if (a && b) {
+        pdfPinchRef.current = {
+          dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+          startScale: scale,
+        }
+        pdfTouchStartRef.current = null
+      }
+      return
+    }
+    if (e.touches.length === 1 && !pdfPinchRef.current) {
+      const t = e.touches[0]
+      if (t) pdfTouchStartRef.current = { x: t.clientX, y: t.clientY }
+    }
+  }
+
+  function handleFocusTouchMove(e: React.TouchEvent) {
+    if (!focusMode || e.touches.length !== 2 || !pdfPinchRef.current) return
+    const a = e.touches[0]
+    const b = e.touches[1]
+    if (!a || !b) return
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+    if (pdfPinchRef.current.dist <= 0) return
+    const ratio = dist / pdfPinchRef.current.dist
+    setFitMode('custom')
+    setCustomScale(clampScale(Math.round(pdfPinchRef.current.startScale * ratio * 20) / 20))
+  }
+
+  function handleFocusTouchEnd(e: React.TouchEvent) {
+    if (!focusMode) return
+    if (pdfPinchRef.current) {
+      if (e.touches.length < 2) pdfPinchRef.current = null
+      return
+    }
+    const start = pdfTouchStartRef.current
+    pdfTouchStartRef.current = null
+    if (!start) return
+    const t = e.changedTouches[0]
+    if (!t) return
+    const dx = t.clientX - start.x
+    const dy = t.clientY - start.y
+    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < 0) goNext()
+      else goPrev()
+    }
+  }
 
   const triggerPdfTurn = useCallback((dir: 'next' | 'prev') => {
     setPdfTurnAnim((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }))
@@ -1513,23 +1565,9 @@ export default function PdfViewer({
           <div className="pdf-scroll" ref={scrollRef}>
             <div
               className="focus-pdf-spread"
-              onTouchStart={(e) => {
-                const t = e.touches[0]
-                if (t) pdfTouchStartRef.current = { x: t.clientX, y: t.clientY }
-              }}
-              onTouchEnd={(e) => {
-                const start = pdfTouchStartRef.current
-                pdfTouchStartRef.current = null
-                if (!start) return
-                const t = e.changedTouches[0]
-                if (!t) return
-                const dx = t.clientX - start.x
-                const dy = t.clientY - start.y
-                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-                  if (dx < 0) goNext()
-                  else goPrev()
-                }
-              }}
+              onTouchStart={handleFocusTouchStart}
+              onTouchMove={handleFocusTouchMove}
+              onTouchEnd={handleFocusTouchEnd}
               onClick={(e) => {
                 const sel = window.getSelection()
                 if (sel && !sel.isCollapsed && sel.toString().trim()) return
@@ -1609,6 +1647,32 @@ export default function PdfViewer({
                   : `Page ${spreadLeftPage} of ${totalPages}`}
               </div>
             )}
+            <div className="focus-zoom-bar" role="group" aria-label="Zoom controls">
+              <button
+                type="button"
+                disabled={scale <= MIN_SCALE}
+                onClick={() => zoomBy(-0.2)}
+                aria-label="Zoom out"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={() => setFitMode('fitPage')}
+                aria-label="Fit page"
+                title="Fit page"
+              >
+                <span>{fitMode === 'fitPage' ? 'Fit' : `${Math.round(scale * 100)}%`}</span>
+              </button>
+              <button
+                type="button"
+                disabled={scale >= MAX_SCALE}
+                onClick={() => zoomBy(0.2)}
+                aria-label="Zoom in"
+              >
+                +
+              </button>
+            </div>
           </div>
         ) : (
           <div className="pdf-scroll" ref={scrollRef}>
@@ -1620,25 +1684,9 @@ export default function PdfViewer({
                 height: pageSize.height,
                 touchAction: touchSelecting ? 'none' : undefined,
               }}
-              onTouchStart={(e) => {
-                if (!focusMode) return
-                const t = e.touches[0]
-                if (t) pdfTouchStartRef.current = { x: t.clientX, y: t.clientY }
-              }}
-              onTouchEnd={(e) => {
-                if (!focusMode) return
-                const start = pdfTouchStartRef.current
-                pdfTouchStartRef.current = null
-                if (!start) return
-                const t = e.changedTouches[0]
-                if (!t) return
-                const dx = t.clientX - start.x
-                const dy = t.clientY - start.y
-                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-                  if (dx < 0) goNext()
-                  else goPrev()
-                }
-              }}
+              onTouchStart={handleFocusTouchStart}
+              onTouchMove={handleFocusTouchMove}
+              onTouchEnd={handleFocusTouchEnd}
               onClick={(e) => {
                 if (!focusMode) return
                 const sel = window.getSelection()
@@ -1688,9 +1736,37 @@ export default function PdfViewer({
               </div>
             </div>
             {focusMode && totalPages > 0 && (
-              <div className="focus-pdf-page-pill" aria-live="polite">
-                Page {page} of {totalPages}
-              </div>
+              <>
+                <div className="focus-pdf-page-pill" aria-live="polite">
+                  Page {page} of {totalPages}
+                </div>
+                <div className="focus-zoom-bar" role="group" aria-label="Zoom controls">
+                  <button
+                    type="button"
+                    disabled={scale <= MIN_SCALE}
+                    onClick={() => zoomBy(-0.2)}
+                    aria-label="Zoom out"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFitMode('fitPage')}
+                    aria-label="Fit page"
+                    title="Fit page"
+                  >
+                    <span>{fitMode === 'fitPage' ? 'Fit' : `${Math.round(scale * 100)}%`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scale >= MAX_SCALE}
+                    onClick={() => zoomBy(0.2)}
+                    aria-label="Zoom in"
+                  >
+                    +
+                  </button>
+                </div>
+              </>
             )}
           </div>
         )}

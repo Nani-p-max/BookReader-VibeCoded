@@ -3041,22 +3041,23 @@ input, select, textarea {
 
 .focus-mode .pdf-scroll {
   background: transparent;
-  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(54px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
 }
 
 .focus-mode .page-container {
-  background: #faf4e6;
+  margin: auto;
+  background: #ffffff;
   border-radius: 3px 10px 10px 3px;
   box-shadow:
-    inset 16px 0 24px -16px rgba(40, 26, 12, 0.24),
-    3px 0 0 #efe6d2,
-    4px 0 0 #d5c6ac,
-    7px 0 0 #ebe1cb,
-    8px 0 0 #cbbba0,
+    inset 16px 0 24px -16px rgba(0, 0, 0, 0.16),
+    3px 0 0 #f2f2f2,
+    4px 0 0 #d6d6d6,
+    7px 0 0 #eaeaea,
+    8px 0 0 #c8c8c8,
     0 16px 40px rgba(0, 0, 0, 0.52);
   overflow: hidden;
   transform-origin: left center;
@@ -3070,8 +3071,96 @@ input, select, textarea {
   animation: book-turn-prev 280ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-.focus-mode .page-container .pdf-canvas {
-  mix-blend-mode: multiply;
+/* Two-page & single-page discrete sentence-bounded book layout */
+.book-focus-spread-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0;
+}
+
+.book-focus-page.is-spread .book-focus-spread-grid {
+  gap: 48px;
+}
+
+.book-focus-leaf {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', serif;
+  line-height: 1.72;
+  color: #241d16;
+  text-align: justify;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+.book-focus-leaf h1,
+.book-focus-leaf h2,
+.book-focus-leaf h3 {
+  font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', serif;
+  text-align: left;
+  color: #1a140f;
+  margin: 0.4em 0 0.55em;
+  line-height: 1.28;
+}
+
+.book-focus-leaf p {
+  margin: 0 0 0.55em;
+}
+
+.book-focus-leaf p + p {
+  text-indent: 1.2em;
+}
+
+.book-focus-leaf img {
+  max-width: 100%;
+  max-height: 55%;
+  height: auto;
+  display: block;
+  margin: 0.6em auto;
+  border-radius: 4px;
+}
+
+.focus-zoom-bar {
+  position: fixed;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 1760;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 245, 228, 0.22);
+  background: rgba(28, 23, 18, 0.8);
+  color: #f6ede0;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.focus-zoom-bar button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.focus-zoom-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.focus-zoom-bar span {
+  font-size: 11px;
+  min-width: 36px;
+  text-align: center;
+  opacity: 0.88;
 }
 
 /* Paginated real-book viewport for EPUB/DOCX in focus mode */
@@ -3164,23 +3253,24 @@ input, select, textarea {
 
 /* Open-book 2-page spread wrapper for PDFs in landscape focus mode */
 .focus-pdf-spread {
+  margin: auto;
   position: relative;
   display: inline-flex;
   align-items: stretch;
   justify-content: center;
-  background: #faf4e6;
+  background: #ffffff;
   border-radius: 10px;
   perspective: 2000px;
   transform-style: preserve-3d;
   box-shadow:
-    -3px 0 0 #efe6d2,
-    -4px 0 0 #d5c6ac,
-    -7px 0 0 #ebe1cb,
-    -8px 0 0 #cbbba0,
-    3px 0 0 #efe6d2,
-    4px 0 0 #d5c6ac,
-    7px 0 0 #ebe1cb,
-    8px 0 0 #cbbba0,
+    -3px 0 0 #f2f2f2,
+    -4px 0 0 #d6d6d6,
+    -7px 0 0 #eaeaea,
+    -8px 0 0 #c8c8c8,
+    3px 0 0 #f2f2f2,
+    4px 0 0 #d6d6d6,
+    7px 0 0 #eaeaea,
+    8px 0 0 #c8c8c8,
     0 20px 50px rgba(0, 0, 0, 0.58);
 }
 
@@ -3188,7 +3278,7 @@ input, select, textarea {
   margin: 0;
   border-radius: 0;
   box-shadow: none;
-  background: #faf4e6;
+  background: #ffffff;
 }
 
 .focus-mode .focus-pdf-spread .spread-page-left {
@@ -3200,9 +3290,7 @@ input, select, textarea {
 }
 
 .focus-pdf-blank-leaf {
-  background:
-    radial-gradient(ellipse at 50% 45%, rgba(255, 252, 244, 0.65) 0%, rgba(242, 231, 208, 0.45) 100%),
-    #faf4e6;
+  background: #ffffff;
   border-radius: 0 10px 10px 0;
 }
 
