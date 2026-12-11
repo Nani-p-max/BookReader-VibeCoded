@@ -170,6 +170,28 @@ export default function TextBookViewer({
   const [editing, setEditing] = useState<EditingHighlight | null>(null)
   const [fontSize, setFontSize] = useState(18)
 
+  // Focus-mode paginated real-book state
+  const focusWrapRef = useRef<HTMLDivElement>(null)
+  const focusColsRef = useRef<HTMLDivElement>(null)
+  const focusTouchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const pendingLastPageRef = useRef(false)
+  const [focusWrapWidth, setFocusWrapWidth] = useState(320)
+  const [isSpread, setIsSpread] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.innerWidth > window.innerHeight &&
+      window.innerWidth >= 480,
+  )
+  const [focusBookPage, setFocusBookPage] = useState(0)
+  const [focusTotalPages, setFocusTotalPages] = useState(1)
+  const [turnAnim, setTurnAnim] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null)
+
+  const focusSpineGap = isSpread ? 52 : 28
+  const focusColWidth = isSpread
+    ? Math.max(140, (focusWrapWidth - focusSpineGap) / 2)
+    : focusWrapWidth
+  const alignedFocusPage = isSpread ? focusBookPage - (focusBookPage % 2) : focusBookPage
+
   const [prevBlob, setPrevBlob] = useState(bookBlob)
   const [prevFormat, setPrevFormat] = useState(format)
   if (prevBlob !== bookBlob || prevFormat !== format) {
@@ -429,10 +451,112 @@ export default function TextBookViewer({
       setTocOpen(false)
       setSelection(null)
       setEditing(null)
+      setFocusBookPage(0)
+      setTurnAnim(null)
       /* eslint-enable react-hooks/set-state-in-effect */
       clearTouchSelection()
     }
   }, [focusMode])
+
+  // Track landscape vs portrait orientation for 2-page open-book spread in focus mode.
+  useEffect(() => {
+    if (!focusMode) return
+    const updateOrientation = () => {
+      setIsSpread(window.innerWidth > window.innerHeight && window.innerWidth >= 480)
+    }
+    updateOrientation()
+    window.addEventListener('resize', updateOrientation)
+    window.addEventListener('orientationchange', updateOrientation)
+    return () => {
+      window.removeEventListener('resize', updateOrientation)
+      window.removeEventListener('orientationchange', updateOrientation)
+    }
+  }, [focusMode])
+
+  // Measure the focus-mode column viewport and recalculate total pages in chapter.
+  useEffect(() => {
+    if (!focusMode) return
+    const wrap = focusWrapRef.current
+    if (!wrap) return
+    const measure = () => {
+      const w = wrap.clientWidth
+      if (w > 0) setFocusWrapWidth(w)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(wrap)
+    return () => observer.disconnect()
+  }, [focusMode, isSpread, chapters.length])
+
+  useEffect(() => {
+    if (!focusMode) return
+    const cols = focusColsRef.current
+    if (!cols) return
+    const frame = requestAnimationFrame(() => {
+      const stride = focusColWidth + focusSpineGap
+      const total = Math.max(1, Math.round((cols.scrollWidth + focusSpineGap) / stride))
+      setFocusTotalPages(total)
+      if (pendingLastPageRef.current) {
+        pendingLastPageRef.current = false
+        const lastIdx = isSpread ? total - 1 - ((total - 1) % 2) : total - 1
+        setFocusBookPage(Math.max(0, lastIdx))
+      } else {
+        setFocusBookPage((p) => Math.min(p, total - 1))
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusMode, isSpread, currentChapter, fontSize, focusColWidth, focusSpineGap, chapters])
+
+  const triggerTurn = useCallback((dir: 'next' | 'prev') => {
+    setTurnAnim((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }))
+  }, [])
+
+  const turnFocusPage = useCallback(
+    (dir: 'next' | 'prev') => {
+      const step = isSpread ? 2 : 1
+      const cur = isSpread ? focusBookPage - (focusBookPage % 2) : focusBookPage
+      if (dir === 'next') {
+        if (cur + step < focusTotalPages) {
+          setFocusBookPage(cur + step)
+          triggerTurn('next')
+        } else if (currentChapter + 1 < chapters.length) {
+          pendingLastPageRef.current = false
+          setFocusBookPage(0)
+          setCurrentChapterBoth(currentChapter + 1)
+          triggerTurn('next')
+        }
+      } else {
+        if (cur - step >= 0) {
+          setFocusBookPage(cur - step)
+          triggerTurn('prev')
+        } else if (cur > 0) {
+          setFocusBookPage(0)
+          triggerTurn('prev')
+        } else if (currentChapter > 0) {
+          pendingLastPageRef.current = true
+          setCurrentChapterBoth(currentChapter - 1)
+          triggerTurn('prev')
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isSpread, focusBookPage, focusTotalPages, currentChapter, chapters.length, triggerTurn],
+  )
+
+  useEffect(() => {
+    if (!focusMode) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        turnFocusPage('next')
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        turnFocusPage('prev')
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [focusMode, turnFocusPage])
 
   function noteDefine(word: string): boolean {
     const now = performance.now()
@@ -901,31 +1025,128 @@ export default function TextBookViewer({
           </aside>
         )}
 
-        <div
-          className="pdf-scroll text-book-scroll"
-          style={touchSelecting ? { touchAction: 'none' } : undefined}
-          ref={scrollRef}
-          onScroll={handleScroll}
-          onMouseUp={handleMouseUp}
-          onClick={handleClick}
-          onDoubleClick={handleDoubleClick}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerCancel}
-        >
-          <div className="text-book-inner" style={{ fontSize }}>
-            {chapters.map((chapter, i) => (
-              <section key={i} className="text-chapter" data-chapter-index={i}>
-                {chapters.length > 1 && <h2 className="text-chapter-title">{chapter.title}</h2>}
-                <ChapterBody
-                  html={chapter.html}
-                  highlights={highlightsByChapter.get(i) ?? EMPTY_HIGHLIGHTS}
+        {focusMode ? (
+          <div className="book-focus-viewport">
+            <article
+              className={`book-focus-page${isSpread ? ' is-spread' : ''}`}
+              onTouchStart={(e) => {
+                const t = e.touches[0]
+                if (t) focusTouchStartRef.current = { x: t.clientX, y: t.clientY }
+              }}
+              onTouchEnd={(e) => {
+                const start = focusTouchStartRef.current
+                focusTouchStartRef.current = null
+                if (!start) return
+                const t = e.changedTouches[0]
+                if (!t) return
+                const dx = t.clientX - start.x
+                const dy = t.clientY - start.y
+                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  turnFocusPage(dx < 0 ? 'next' : 'prev')
+                }
+              }}
+              onClick={(e) => {
+                const sel = window.getSelection()
+                if (sel && !sel.isCollapsed && sel.toString().trim()) return
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                const relX = (e.clientX - rect.left) / rect.width
+                if (relX < 0.22) turnFocusPage('prev')
+                else if (relX > 0.78) turnFocusPage('next')
+              }}
+              onMouseUp={handleMouseUp}
+              onDoubleClick={handleDoubleClick}
+            >
+              {isSpread && <div className="book-focus-spine" aria-hidden="true" />}
+              {turnAnim && (
+                <div
+                  key={turnAnim.seq}
+                  className={`book-turn-leaf ${isSpread ? `spread-${turnAnim.dir}` : `single-${turnAnim.dir}`}`}
+                  onAnimationEnd={() => setTurnAnim(null)}
+                  aria-hidden="true"
                 />
-              </section>
-            ))}
+              )}
+              <header className="book-focus-header">
+                <span className="book-focus-header-title">
+                  {chapters[currentChapter]?.title ?? fallbackTitle}
+                </span>
+                <span>
+                  {chapters.length > 1 ? `Ch. ${currentChapter + 1}/${chapters.length}` : ''}
+                </span>
+              </header>
+              <div className="book-focus-columns-wrap" ref={focusWrapRef}>
+                <div
+                  ref={focusColsRef}
+                  className="book-focus-columns"
+                  data-chapter-index={currentChapter}
+                  style={{
+                    fontSize,
+                    columnWidth: `${focusColWidth}px`,
+                    columnGap: `${focusSpineGap}px`,
+                    transform: `translate3d(-${alignedFocusPage * (focusColWidth + focusSpineGap)}px, 0, 0)`,
+                  }}
+                >
+                  {chapters[currentChapter] && (
+                    <>
+                      {chapters.length > 1 && <h2>{chapters[currentChapter].title}</h2>}
+                      <ChapterBody
+                        html={chapters[currentChapter].html}
+                        highlights={highlightsByChapter.get(currentChapter) ?? EMPTY_HIGHLIGHTS}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+              <footer className="book-focus-footer">
+                <span>
+                  {isSpread
+                    ? `Page ${alignedFocusPage + 1}`
+                    : `Page ${alignedFocusPage + 1} of ${focusTotalPages}`}
+                </span>
+                <span>
+                  {isSpread && alignedFocusPage + 2 <= focusTotalPages
+                    ? `Page ${alignedFocusPage + 2} of ${focusTotalPages} · `
+                    : isSpread
+                      ? `of ${focusTotalPages} · `
+                      : ''}
+                  {Math.round(
+                    ((currentChapter +
+                      Math.min(focusTotalPages, alignedFocusPage + (isSpread ? 2 : 1)) /
+                        focusTotalPages) /
+                      Math.max(1, chapters.length)) *
+                      100,
+                  )}
+                  %
+                </span>
+              </footer>
+            </article>
           </div>
-        </div>
+        ) : (
+          <div
+            className="pdf-scroll text-book-scroll"
+            style={touchSelecting ? { touchAction: 'none' } : undefined}
+            ref={scrollRef}
+            onScroll={handleScroll}
+            onMouseUp={handleMouseUp}
+            onClick={handleClick}
+            onDoubleClick={handleDoubleClick}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
+          >
+            <div className="text-book-inner" style={{ fontSize }}>
+              {chapters.map((chapter, i) => (
+                <section key={i} className="text-chapter" data-chapter-index={i}>
+                  {chapters.length > 1 && <h2 className="text-chapter-title">{chapter.title}</h2>}
+                  <ChapterBody
+                    html={chapter.html}
+                    highlights={highlightsByChapter.get(i) ?? EMPTY_HIGHLIGHTS}
+                  />
+                </section>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {selection && (

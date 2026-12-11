@@ -214,6 +214,8 @@ const ContinuousPageView = memo(function ContinuousPageView({
   onPagePointerCancel,
   selecting,
   onHighlightClick,
+  forceRender = false,
+  extraClassName,
 }: {
   doc: PDFDocumentProxy
   pageNumber: number
@@ -231,15 +233,19 @@ const ContinuousPageView = memo(function ContinuousPageView({
   onPagePointerMove: (event: ReactPointerEvent) => void
   onPagePointerCancel: (event: ReactPointerEvent) => void
   onHighlightClick: (event: MouseEvent, highlight: Highlight) => void
+  forceRender?: boolean
+  extraClassName?: string
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
   const renderTaskRef = useRef<RenderTask | null>(null)
-  const [inView, setInView] = useState(false)
+  const [inView, setInView] = useState(forceRender)
   const [actualSize, setActualSize] = useState<{ width: number; height: number } | null>(null)
+  const shouldRender = forceRender || inView
 
   useEffect(() => {
+    if (forceRender) return
     const el = containerRef.current
     if (!el) return
     const observer = new IntersectionObserver(
@@ -251,12 +257,12 @@ const ContinuousPageView = memo(function ContinuousPageView({
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [scrollRootRef])
+  }, [scrollRootRef, forceRender])
 
   useEffect(() => {
     const canvasEl = canvasRef.current
     const textEl = textLayerRef.current
-    if (!inView) {
+    if (!shouldRender) {
       if (canvasEl) {
         canvasEl.width = 0
         canvasEl.height = 0
@@ -316,7 +322,7 @@ const ContinuousPageView = memo(function ContinuousPageView({
       cancelled = true
       task?.cancel()
     }
-  }, [doc, pageNumber, scale, inView, onTextExtracted])
+  }, [doc, pageNumber, scale, shouldRender, onTextExtracted])
 
   const width = actualSize?.width ?? (assumedPtSize.width > 0 ? assumedPtSize.width * scale : undefined)
   const height =
@@ -325,7 +331,7 @@ const ContinuousPageView = memo(function ContinuousPageView({
   return (
     <div
       ref={containerRef}
-      className="page-container continuous-page"
+      className={`page-container continuous-page${extraClassName ? ` ${extraClassName}` : ''}`}
       data-pdf-page={pageNumber}
       style={{ width, height, touchAction: selecting ? 'none' : undefined }}
       onMouseUp={() => {
@@ -455,16 +461,28 @@ export default function PdfViewer({
 
   // Effective scale: derived from fit mode + container size during render.
   // In continuous mode "fit page" behaves as fit-width (pages stack vertically).
+  // In landscape focus mode, two pages sit side-by-side in an open-book spread.
+  const isFocusSpread =
+    focusMode && containerSize.width > containerSize.height && containerSize.width >= 480
+  const spreadLeftPage = isFocusSpread ? (page % 2 === 0 ? Math.max(1, page - 1) : page) : page
+  const spreadRightPage =
+    isFocusSpread && spreadLeftPage + 1 <= totalPages ? spreadLeftPage + 1 : null
+
   const fitBaseSize = pagePtSize.width > 0 ? pagePtSize : assumedPtSize
   const fitScale =
     fitBaseSize.width > 0 && containerSize.width > 0
       ? clampScale(
-          fitMode === 'fitWidth' || readerMode === 'continuous'
-            ? Math.max(200, containerSize.width - 48) / fitBaseSize.width
-            : Math.min(
-                Math.max(200, containerSize.width - 48) / fitBaseSize.width,
-                Math.max(200, containerSize.height - 48) / fitBaseSize.height,
-              ),
+          isFocusSpread
+            ? Math.min(
+                Math.max(200, containerSize.width - 36) / (fitBaseSize.width * 2),
+                Math.max(160, containerSize.height - 28) / fitBaseSize.height,
+              )
+            : fitMode === 'fitWidth' || readerMode === 'continuous'
+              ? Math.max(200, containerSize.width - 48) / fitBaseSize.width
+              : Math.min(
+                  Math.max(200, containerSize.width - 48) / fitBaseSize.width,
+                  Math.max(200, containerSize.height - 48) / fitBaseSize.height,
+                ),
         )
       : null
   const scale = fitMode === 'custom' ? customScale : (fitScale ?? customScale)
@@ -549,7 +567,7 @@ export default function PdfViewer({
   /* ------------------------------ Rendering ------------------------------ */
   const renderSeqRef = useRef(0)
   const renderPage = useCallback(async () => {
-    if (!pdfDoc || readerMode !== 'single' || !canvasRef.current || !textLayerRef.current) return
+    if (!pdfDoc || readerMode !== 'single' || isFocusSpread || !canvasRef.current || !textLayerRef.current) return
     const seq = ++renderSeqRef.current
     if (renderTaskRef.current) renderTaskRef.current.cancel()
 
@@ -603,16 +621,16 @@ export default function PdfViewer({
     } catch {
       // Rendering was cancelled (page/scale changed) or failed mid-flight.
     }
-  }, [pdfDoc, readerMode, page, scale])
+  }, [pdfDoc, readerMode, isFocusSpread, page, scale])
 
   useEffect(() => {
-    if (!pdfDoc || readerMode !== 'single') return
+    if (!pdfDoc || readerMode !== 'single' || isFocusSpread) return
     // Render after paint so the canvas/text-layer refs have final layout.
     const frame = requestAnimationFrame(() => {
       void renderPage()
     })
     return () => cancelAnimationFrame(frame)
-  }, [pdfDoc, readerMode, renderPage])
+  }, [pdfDoc, readerMode, isFocusSpread, renderPage])
 
   /* ------------------------------ Selection ------------------------------ */
   const pointerDownRef = useRef(false)
@@ -701,7 +719,7 @@ export default function PdfViewer({
             : anchor.parentElement
         const isTouchSel =
           lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen'
-        if (readerMode === 'continuous') {
+        if (readerMode === 'continuous' || isFocusSpread) {
           const pageEl = el?.closest<HTMLElement>('[data-pdf-page]')
           if (pageEl) handleSelectionMouseUp(Number(pageEl.dataset.pdfPage), pageEl, isTouchSel)
         } else if (pageContainerRef.current?.contains(anchor)) {
@@ -723,9 +741,16 @@ export default function PdfViewer({
       window.removeEventListener('pointercancel', resetPointer)
       window.clearTimeout(selectionTimerRef.current)
     }
-  }, [readerMode, handleSelectionMouseUp])
+  }, [readerMode, isFocusSpread, handleSelectionMouseUp])
 
-  // Entering focus mode closes drawers/popovers; App hides the chrome.
+  const pdfTouchStartRef = useRef<{ x: number; y: number } | null>(null)
+  const [pdfTurnAnim, setPdfTurnAnim] = useState<{ dir: 'next' | 'prev'; seq: number } | null>(null)
+
+  const triggerPdfTurn = useCallback((dir: 'next' | 'prev') => {
+    setPdfTurnAnim((prev) => ({ dir, seq: (prev?.seq ?? 0) + 1 }))
+  }, [])
+
+  // Entering focus mode closes drawers/popovers and frames a single bound page (or 2-page spread in landscape).
   useEffect(() => {
     if (focusMode) {
       // Syncing an external mode change into local UI state (one-shot).
@@ -733,6 +758,9 @@ export default function PdfViewer({
       setDrawer(null)
       setSelection(null)
       setEditing(null)
+      setReaderMode('single')
+      setFitMode('fitPage')
+      setPdfTurnAnim(null)
       /* eslint-enable react-hooks/set-state-in-effect */
       clearTouchSelection()
     }
@@ -747,7 +775,7 @@ export default function PdfViewer({
   }
 
   function pageTextFor(selectedPage: number): string {
-    return readerMode === 'continuous'
+    return readerMode === 'continuous' || isFocusSpread
       ? (pageTextsRef.current.get(selectedPage) ?? '')
       : pageTextRef.current
   }
@@ -779,7 +807,7 @@ export default function PdfViewer({
   /** Double-tap (touch): define the tapped word directly via caret APIs. */
   function defineWordAtPoint(selectedPage: number, clientX: number, clientY: number) {
     const container =
-      readerMode === 'continuous'
+      readerMode === 'continuous' || isFocusSpread
         ? scrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${selectedPage}"]`)
         : pageContainerRef.current
     if (!container) return
@@ -827,7 +855,7 @@ export default function PdfViewer({
     pointerId: number,
   ) {
     const container =
-      readerMode === 'continuous'
+      readerMode === 'continuous' || isFocusSpread
         ? scrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${selectedPage}"]`)
         : pageContainerRef.current
     if (!container) return
@@ -1038,7 +1066,7 @@ export default function PdfViewer({
     const sel = window.getSelection()
     if (!sel || sel.rangeCount === 0) return
     const container =
-      readerMode === 'continuous'
+      readerMode === 'continuous' || isFocusSpread
         ? scrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${selection.page}"]`)
         : pageContainerRef.current
     if (!container) return
@@ -1194,12 +1222,32 @@ export default function PdfViewer({
   }
 
   const goPrev = useCallback(() => {
-    if (page > 1) onPageChange(page - 1)
-  }, [page, onPageChange])
+    if (isFocusSpread) {
+      if (spreadLeftPage > 1) {
+        triggerPdfTurn('prev')
+        onPageChange(Math.max(1, spreadLeftPage - 2))
+      }
+      return
+    }
+    if (page > 1) {
+      if (focusMode) triggerPdfTurn('prev')
+      onPageChange(page - 1)
+    }
+  }, [isFocusSpread, spreadLeftPage, focusMode, page, onPageChange, triggerPdfTurn])
 
   const goNext = useCallback(() => {
-    if (totalPages > 0 && page < totalPages) onPageChange(page + 1)
-  }, [page, totalPages, onPageChange])
+    if (isFocusSpread) {
+      if (totalPages > 0 && spreadLeftPage + 2 <= totalPages) {
+        triggerPdfTurn('next')
+        onPageChange(spreadLeftPage + 2)
+      }
+      return
+    }
+    if (totalPages > 0 && page < totalPages) {
+      if (focusMode) triggerPdfTurn('next')
+      onPageChange(page + 1)
+    }
+  }, [isFocusSpread, spreadLeftPage, focusMode, page, totalPages, onPageChange, triggerPdfTurn])
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -1235,7 +1283,13 @@ export default function PdfViewer({
   // In single-page mode the editor only shows on its page; in continuous
   // mode any visible page's highlight can be edited where it was clicked.
   const activeEditing =
-    editing && (readerMode === 'continuous' || editing.highlight.page === page) ? editing : null
+    editing &&
+    (readerMode === 'continuous' ||
+      (isFocusSpread
+        ? editing.highlight.page === spreadLeftPage || editing.highlight.page === spreadRightPage
+        : editing.highlight.page === page))
+      ? editing
+      : null
 
   if (loading) {
     return (
@@ -1455,6 +1509,107 @@ export default function PdfViewer({
               ))}
             </div>
           </div>
+        ) : isFocusSpread && pdfDoc ? (
+          <div className="pdf-scroll" ref={scrollRef}>
+            <div
+              className="focus-pdf-spread"
+              onTouchStart={(e) => {
+                const t = e.touches[0]
+                if (t) pdfTouchStartRef.current = { x: t.clientX, y: t.clientY }
+              }}
+              onTouchEnd={(e) => {
+                const start = pdfTouchStartRef.current
+                pdfTouchStartRef.current = null
+                if (!start) return
+                const t = e.changedTouches[0]
+                if (!t) return
+                const dx = t.clientX - start.x
+                const dy = t.clientY - start.y
+                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  if (dx < 0) goNext()
+                  else goPrev()
+                }
+              }}
+              onClick={(e) => {
+                const sel = window.getSelection()
+                if (sel && !sel.isCollapsed && sel.toString().trim()) return
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                const relX = (e.clientX - rect.left) / rect.width
+                if (relX < 0.2) goPrev()
+                else if (relX > 0.8) goNext()
+              }}
+            >
+              <div className="book-focus-spine" aria-hidden="true" />
+              {pdfTurnAnim && (
+                <div
+                  key={pdfTurnAnim.seq}
+                  className={`book-turn-leaf spread-${pdfTurnAnim.dir}`}
+                  onAnimationEnd={() => setPdfTurnAnim(null)}
+                  aria-hidden="true"
+                />
+              )}
+              <ContinuousPageView
+                key={`spread-left-${spreadLeftPage}`}
+                doc={pdfDoc}
+                pageNumber={spreadLeftPage}
+                scale={scale}
+                assumedPtSize={fitBaseSize}
+                pageHighlightsList={highlightsByPage.get(spreadLeftPage) ?? EMPTY_HIGHLIGHTS}
+                defaultColor={defaultColor}
+                scrollRootRef={scrollRef}
+                onTextExtracted={onTextExtracted}
+                onPageMouseUp={handleSelectionMouseUp}
+                onPageDoubleClick={handleDoubleClick}
+                onPagePointerDown={handlePagePointerDown}
+                onPagePointerUp={handlePagePointerUp}
+                onPagePointerMove={handlePagePointerMove}
+                onPagePointerCancel={handlePagePointerCancel}
+                selecting={touchSelecting}
+                onHighlightClick={handleHighlightClick}
+                forceRender
+                extraClassName="spread-page-left"
+              />
+              {spreadRightPage !== null ? (
+                <ContinuousPageView
+                  key={`spread-right-${spreadRightPage}`}
+                  doc={pdfDoc}
+                  pageNumber={spreadRightPage}
+                  scale={scale}
+                  assumedPtSize={fitBaseSize}
+                  pageHighlightsList={highlightsByPage.get(spreadRightPage) ?? EMPTY_HIGHLIGHTS}
+                  defaultColor={defaultColor}
+                  scrollRootRef={scrollRef}
+                  onTextExtracted={onTextExtracted}
+                  onPageMouseUp={handleSelectionMouseUp}
+                  onPageDoubleClick={handleDoubleClick}
+                  onPagePointerDown={handlePagePointerDown}
+                  onPagePointerUp={handlePagePointerUp}
+                  onPagePointerMove={handlePagePointerMove}
+                  onPagePointerCancel={handlePagePointerCancel}
+                  selecting={touchSelecting}
+                  onHighlightClick={handleHighlightClick}
+                  forceRender
+                  extraClassName="spread-page-right"
+                />
+              ) : (
+                <div
+                  className="focus-pdf-blank-leaf"
+                  style={{
+                    width: fitBaseSize.width > 0 ? fitBaseSize.width * scale : undefined,
+                    height: fitBaseSize.height > 0 ? fitBaseSize.height * scale : undefined,
+                  }}
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+            {totalPages > 0 && (
+              <div className="focus-pdf-page-pill" aria-live="polite">
+                {spreadRightPage !== null
+                  ? `Pages ${spreadLeftPage}–${spreadRightPage} of ${totalPages}`
+                  : `Page ${spreadLeftPage} of ${totalPages}`}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="pdf-scroll" ref={scrollRef}>
             <div
@@ -1465,6 +1620,34 @@ export default function PdfViewer({
                 height: pageSize.height,
                 touchAction: touchSelecting ? 'none' : undefined,
               }}
+              onTouchStart={(e) => {
+                if (!focusMode) return
+                const t = e.touches[0]
+                if (t) pdfTouchStartRef.current = { x: t.clientX, y: t.clientY }
+              }}
+              onTouchEnd={(e) => {
+                if (!focusMode) return
+                const start = pdfTouchStartRef.current
+                pdfTouchStartRef.current = null
+                if (!start) return
+                const t = e.changedTouches[0]
+                if (!t) return
+                const dx = t.clientX - start.x
+                const dy = t.clientY - start.y
+                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  if (dx < 0) goNext()
+                  else goPrev()
+                }
+              }}
+              onClick={(e) => {
+                if (!focusMode) return
+                const sel = window.getSelection()
+                if (sel && !sel.isCollapsed && sel.toString().trim()) return
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+                const relX = (e.clientX - rect.left) / rect.width
+                if (relX < 0.22) goPrev()
+                else if (relX > 0.78) goNext()
+              }}
               onMouseUp={handleMouseUp}
               onDoubleClick={(e) => handleDoubleClick(page, e.target as Element)}
               onPointerDown={(e) => handlePagePointerDown(e, page)}
@@ -1473,6 +1656,14 @@ export default function PdfViewer({
               onPointerCancel={handlePagePointerCancel}
             >
               <canvas ref={canvasRef} className="pdf-canvas" />
+              {focusMode && pdfTurnAnim && (
+                <div
+                  key={pdfTurnAnim.seq}
+                  className={`book-turn-leaf single-${pdfTurnAnim.dir}`}
+                  onAnimationEnd={() => setPdfTurnAnim(null)}
+                  aria-hidden="true"
+                />
+              )}
               <div ref={textLayerRef} className="text-layer custom-text-layer" />
               <div className="highlight-layer">
                 {pageHighlights.flatMap((highlight) =>
@@ -1496,6 +1687,11 @@ export default function PdfViewer({
                 )}
               </div>
             </div>
+            {focusMode && totalPages > 0 && (
+              <div className="focus-pdf-page-pill" aria-live="polite">
+                Page {page} of {totalPages}
+              </div>
+            )}
           </div>
         )}
       </div>
