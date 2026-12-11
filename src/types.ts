@@ -1,5 +1,13 @@
 export type BookFormat = 'pdf' | 'epub' | 'docx'
 
+/** Viewport rectangle a definition popup anchors to. */
+export interface AnchorRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
 export type BookStatus = 'reading' | 'want' | 'finished'
 
 export interface Book {

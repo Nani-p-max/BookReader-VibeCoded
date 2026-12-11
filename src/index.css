@@ -254,6 +254,16 @@ input, select, textarea {
   min-width: 0;
 }
 
+.brand-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .brand-icon {
   display: inline-flex;
   align-items: center;
@@ -1304,8 +1314,8 @@ input, select, textarea {
   border: 2px solid var(--ink);
   border-radius: var(--radius);
   box-shadow: 6px 6px 0 rgba(32, 26, 21, 0.2), var(--shadow);
-  width: 330px;
-  max-width: calc(100vw - 32px);
+  width: min(340px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 32px);
   overflow: hidden;
   display: flex;
@@ -1329,7 +1339,14 @@ input, select, textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.popup-body { padding: var(--space-4); font-size: var(--text-sm); overflow-y: auto; line-height: var(--leading); }
+.popup-drag-handle {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.popup-drag-handle:active { cursor: grabbing; }
+.popup-body { padding: var(--space-4); font-size: var(--text-sm); overflow-y: auto; overscroll-behavior: contain; line-height: var(--leading); }
 .popup-loading { color: var(--text-muted); text-align: center; padding: var(--space-3) 0; }
 .popup-empty { color: var(--text-muted); text-align: center; padding: var(--space-3) 0; }
 .popup-phonetic { font-size: var(--text-sm); color: var(--accent-dark); margin-bottom: var(--space-2); font-style: italic; font-weight: 600; }
@@ -1481,7 +1498,8 @@ input, select, textarea {
 .lh-app-bar { height: 56px; }
 .lh-app-header .brand { gap: 10px; }
 .lh-app-header .brand-icon svg { width: 30px; height: 30px; }
-.lh-app-header .brand-text h1 {
+.lh-app-header .brand-text h1,
+.lh-app-header .brand-name {
   font-family: var(--font);
   font-size: 17px;
   font-weight: 600;
@@ -2948,7 +2966,8 @@ input, select, textarea {
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
   }
-  .lh-app-header .brand-text h1 { font-size: 16px; }
+  .lh-app-header .brand-text h1,
+.lh-app-header .brand-name { font-size: 16px; }
   .lh-app-header .brand-icon svg { width: 26px; height: 26px; }
   .lh-app-header .header-right { gap: 4px; }
   .lh-app-header .header-right .btn-sm { min-height: 40px; padding: 0 12px; }

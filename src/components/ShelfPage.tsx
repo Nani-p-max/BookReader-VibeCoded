@@ -638,6 +638,7 @@ export function ShelfPage({
           <nav aria-label="Main pages" className="lh-nav-mobile">
             <span className="lh-nav-pill lh-nav-current" aria-current="page">Shelf</span>
             <button type="button" className="lh-nav-pill" onClick={onBackToReader}>Reader</button>
+            <button type="button" className="lh-nav-pill" onClick={onGoLanding}>About</button>
           </nav>
 
           <span className="lh-header-spacer" />

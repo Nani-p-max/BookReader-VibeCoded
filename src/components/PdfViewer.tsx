@@ -2,13 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { getDocument, GlobalWorkerOptions, TextLayer } from 'pdfjs-dist'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import type { Highlight, HighlightColor, HighlightRect } from '../types'
+import type { AnchorRect, Highlight, HighlightColor, HighlightRect } from '../types'
 import { HIGHLIGHT_COLORS } from '../types'
 import { HighlightToolbar } from './HighlightToolbar'
 import { CloseIcon } from './icons'
 import { extractSentenceContext, firstWordOf } from '../utils/text'
 import { toNormalizedRects } from '../utils/rects'
 import { expandToWordRange, getCaretAtPoint, getWordAtPoint, rangeBetween } from '../utils/word-at-point'
+import {
+  buildNormalizedTextIndex,
+  normalizedOffsetFor,
+  rangeFromNormalizedOffsets,
+  sentenceBounds,
+} from '../utils/text-anchor'
 import type { CaretPoint } from '../utils/word-at-point'
 import 'pdfjs-dist/web/pdf_viewer.css'
 
@@ -24,8 +30,10 @@ interface PdfViewerProps {
   highlights: Highlight[]
   onPageChange: (page: number) => void
   onAddHighlight: (highlight: Omit<Highlight, 'id' | 'createdAt'>) => void
-  onDefineWord: (word: string, contextSentence: string, position: { x: number; y: number }) => void
+  onDefineWord: (word: string, contextSentence: string, anchor: AnchorRect) => void
   onAddNoteFromSelection: (text: string, page: number) => void
+  onAddNoteForHighlight?: (highlight: Highlight) => void
+  onCopied?: () => void
   onDeleteHighlight: (highlightId: string) => void
   onUpdateHighlightColor: (highlightId: string, color: HighlightColor) => void
   defaultColor?: HighlightColor
@@ -36,6 +44,7 @@ interface SelectionState {
   text: string
   rects: HighlightRect[]
   page: number
+  touch?: boolean
   toolbarPos: { x: number; y: number }
 }
 
@@ -201,6 +210,7 @@ function ContinuousPageView({
   onPagePointerUp,
   onPagePointerMove,
   onPagePointerCancel,
+  selecting,
   onHighlightClick,
 }: {
   doc: PDFDocumentProxy
@@ -209,6 +219,7 @@ function ContinuousPageView({
   assumedPtSize: { width: number; height: number }
   pageHighlightsList: Highlight[]
   defaultColor: HighlightColor
+  selecting?: boolean
   scrollRootRef: { current: HTMLDivElement | null }
   onTextExtracted: (page: number, text: string) => void
   onPageMouseUp: (page: number, container: HTMLElement) => void
@@ -307,7 +318,7 @@ function ContinuousPageView({
       ref={containerRef}
       className="page-container continuous-page"
       data-pdf-page={pageNumber}
-      style={{ width, height }}
+      style={{ width, height, touchAction: selecting ? 'none' : undefined }}
       onMouseUp={() => {
         if (containerRef.current) onPageMouseUp(pageNumber, containerRef.current)
       }}
@@ -353,6 +364,9 @@ export default function PdfViewer({
   onPageChange,
   onAddHighlight,
   onDefineWord,
+  onAddNoteFromSelection,
+  onAddNoteForHighlight,
+  onCopied,
   onDeleteHighlight,
   onUpdateHighlightColor,
   defaultColor = 'yellow',
@@ -583,6 +597,8 @@ export default function PdfViewer({
   /* ------------------------------ Selection ------------------------------ */
   const pointerDownRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
+  const lastPointerTypeRef = useRef<string>('mouse')
+  const [touchSelecting, setTouchSelecting] = useState(false)
   const pageRef = useRef(page)
   const suppressSelectionRef = useRef(0)
   const suppressClickRef = useRef(false)
@@ -591,7 +607,7 @@ export default function PdfViewer({
   const lastTapRef = useRef<{ x: number; y: number; t: number; page: number } | null>(null)
   const selectionTimerRef = useRef<number | undefined>(undefined)
 
-  const handleSelectionMouseUp = useCallback((selectedPage: number, container: HTMLElement) => {
+  const handleSelectionMouseUp = useCallback((selectedPage: number, container: HTMLElement, isTouch = false) => {
     const sel = window.getSelection()
     const text = sel?.toString().trim() ?? ''
     if (!sel || !text || sel.isCollapsed) {
@@ -622,12 +638,17 @@ export default function PdfViewer({
 
     const rangeRect = range.getBoundingClientRect()
     const centerX = rangeRect.left + rangeRect.width / 2
+    const halfToolbar = isTouch ? 175 : 130
     setSelection({
       text,
       rects,
       page: selectedPage,
+      touch: isTouch,
       toolbarPos: {
-        x: Math.max(130, Math.min(centerX, window.innerWidth - 130)),
+        x: Math.min(
+          Math.max(centerX, halfToolbar),
+          Math.max(halfToolbar, window.innerWidth - halfToolbar),
+        ),
         y: Math.max(70, rangeRect.top - 8),
       },
     })
@@ -658,11 +679,13 @@ export default function PdfViewer({
           anchor.nodeType === Node.ELEMENT_NODE
             ? (anchor as Element)
             : anchor.parentElement
+        const isTouchSel =
+          lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen'
         if (readerMode === 'continuous') {
           const pageEl = el?.closest<HTMLElement>('[data-pdf-page]')
-          if (pageEl) handleSelectionMouseUp(Number(pageEl.dataset.pdfPage), pageEl)
+          if (pageEl) handleSelectionMouseUp(Number(pageEl.dataset.pdfPage), pageEl, isTouchSel)
         } else if (pageContainerRef.current?.contains(anchor)) {
-          handleSelectionMouseUp(pageRef.current, pageContainerRef.current)
+          handleSelectionMouseUp(pageRef.current, pageContainerRef.current, isTouchSel)
         }
       }, 180)
     }
@@ -696,12 +719,7 @@ export default function PdfViewer({
       : pageTextRef.current
   }
 
-  function openDefinition(
-    rawText: string,
-    contextPageText: string,
-    clientX: number,
-    clientY: number,
-  ) {
+  function openDefinition(rawText: string, contextPageText: string, anchor: AnchorRect) {
     const word = firstWordOf(rawText)
     const duplicate = noteDefine(word)
     // Always clear the native selection/editor first, even for a duplicate
@@ -715,10 +733,7 @@ export default function PdfViewer({
     setEditing(null)
     if (duplicate) return
     const context = extractSentenceContext(contextPageText, rawText)
-    onDefineWord(word, context, {
-      x: Math.max(130, Math.min(clientX, window.innerWidth - 130)),
-      y: Math.max(70, clientY - 8),
-    })
+    onDefineWord(word, context, anchor)
   }
 
   /** Double-tap (touch): define the tapped word directly via caret APIs. */
@@ -730,7 +745,7 @@ export default function PdfViewer({
     if (!container) return
     const hit = getWordAtPoint(clientX, clientY, container)
     if (!hit) return
-    openDefinition(hit.word, pageTextFor(selectedPage), clientX, clientY)
+    openDefinition(hit.word, pageTextFor(selectedPage), hit.rect)
   }
 
   const longPressTimerRef = useRef<number | undefined>(undefined)
@@ -777,6 +792,7 @@ export default function PdfViewer({
     sel.removeAllRanges()
     const wordRange = expandToWordRange(caret)
     if (wordRange) sel.addRange(wordRange)
+    setTouchSelecting(true)
 
     // Keep both word boundaries: forward drags anchor at the word start,
     // backward drags (before the word) anchor at its end so the touched
@@ -820,7 +836,8 @@ export default function PdfViewer({
       cleanup()
       const active = touchSelectRef.current
       touchSelectRef.current = null
-      if (active) handleSelectionMouseUp(active.page, active.container)
+      setTouchSelecting(false)
+      if (active) handleSelectionMouseUp(active.page, active.container, true)
     }
     const onTouchMove = (touchEvent: TouchEvent) => {
       // Stop the scroll container from stealing the gesture mid-drag.
@@ -846,6 +863,7 @@ export default function PdfViewer({
     // Ignore additional fingers while a gesture is already being tracked.
     if (activePointerIdRef.current !== null) return
     activePointerIdRef.current = event.pointerId
+    lastPointerTypeRef.current = event.pointerType
     pointerDownRef.current = true
     tapDownRef.current = { x: event.clientX, y: event.clientY, t: performance.now() }
     if (event.pointerType === 'touch' || event.pointerType === 'pen') {
@@ -907,13 +925,14 @@ export default function PdfViewer({
       const rectEl = (event.target as Element).closest?.('[data-highlight-id]')
       const highlightId = rectEl ? (rectEl as HTMLElement).dataset.highlightId : undefined
       const highlight = highlightId ? highlights.find((h) => h.id === highlightId) : undefined
-      if (highlight) {
-        openDefinition(
-          highlight.text,
-          pageTextFor(highlight.page),
-          event.clientX,
-          event.clientY,
-        )
+      if (highlight && rectEl) {
+        const rr = rectEl.getBoundingClientRect()
+        openDefinition(highlight.text, pageTextFor(highlight.page), {
+          left: rr.left,
+          top: rr.top,
+          right: rr.right,
+          bottom: rr.bottom,
+        })
       } else if (
         !(event.target as Element).closest?.('button, input, select, textarea, img')
       ) {
@@ -935,6 +954,53 @@ export default function PdfViewer({
     setSelection(null)
   }
 
+  function handleNoteFromSelection() {
+    if (!selection) return
+    onAddNoteFromSelection(selection.text, selection.page)
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+  }
+
+  function expandSelectionToSentence() {
+    if (!selection) return
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return
+    const container =
+      readerMode === 'continuous'
+        ? scrollRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${selection.page}"]`)
+        : pageContainerRef.current
+    if (!container) return
+    const currentRange = sel.getRangeAt(0)
+    const index = buildNormalizedTextIndex(container)
+    const start = normalizedOffsetFor(index, currentRange.startContainer, currentRange.startOffset, 'start')
+    const end = normalizedOffsetFor(index, currentRange.endContainer, currentRange.endOffset, 'end')
+    const bounds = sentenceBounds(index.text, start, end)
+    const expanded = rangeFromNormalizedOffsets(index, bounds.start, bounds.end)
+    if (!expanded) return
+    sel.removeAllRanges()
+    sel.addRange(expanded)
+    handleSelectionMouseUp(selection.page, container, selection.touch)
+  }
+
+  async function copySelectionText() {
+    if (!selection) return
+    const text = selection.text
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    onCopied?.()
+  }
+
   /**
    * Double-click: look up the word immediately and clear the native
    * selection (its translucent wash is what makes the word look blurred).
@@ -946,8 +1012,12 @@ export default function PdfViewer({
     if (!sel || !text || sel.isCollapsed) return
 
     const rangeRect = sel.getRangeAt(0).getBoundingClientRect()
-    const centerX = rangeRect.left + rangeRect.width / 2
-    openDefinition(text, pageTextFor(selectedPage), centerX, rangeRect.top)
+    openDefinition(text, pageTextFor(selectedPage), {
+      left: rangeRect.left,
+      top: rangeRect.top,
+      right: rangeRect.right,
+      bottom: rangeRect.bottom,
+    })
   }
 
   function handleHighlightClick(event: MouseEvent, highlight: Highlight) {
@@ -1283,6 +1353,7 @@ export default function PdfViewer({
                   onPagePointerUp={handlePagePointerUp}
                   onPagePointerMove={handlePagePointerMove}
                   onPagePointerCancel={handlePagePointerCancel}
+                  selecting={touchSelecting}
                   onHighlightClick={handleHighlightClick}
                 />
               ))}
@@ -1293,7 +1364,11 @@ export default function PdfViewer({
             <div
               ref={pageContainerRef}
               className="page-container"
-              style={{ width: pageSize.width, height: pageSize.height }}
+              style={{
+                width: pageSize.width,
+                height: pageSize.height,
+                touchAction: touchSelecting ? 'none' : undefined,
+              }}
               onMouseUp={handleMouseUp}
               onDoubleClick={(e) => handleDoubleClick(page, e.target as Element)}
               onPointerDown={(e) => handlePagePointerDown(e, page)}
@@ -1330,7 +1405,13 @@ export default function PdfViewer({
       </div>
 
       {selection && (
-        <HighlightToolbar position={selection.toolbarPos} onHighlight={handleHighlight} />
+        <HighlightToolbar
+          position={selection.toolbarPos}
+          onHighlight={handleHighlight}
+          onNote={handleNoteFromSelection}
+          onExpandSentence={selection.touch ? expandSelectionToSentence : undefined}
+          onCopy={selection.touch ? () => void copySelectionText() : undefined}
+        />
       )}
 
       {activeEditing && (
@@ -1357,6 +1438,17 @@ export default function PdfViewer({
             ))}
           </div>
           <div className="toolbar-divider" />
+          <button
+            type="button"
+            className="toolbar-action"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onAddNoteForHighlight?.(activeEditing.highlight)
+              setEditing(null)
+            }}
+          >
+            Note
+          </button>
           <button
             type="button"
             className="toolbar-action toolbar-action-danger"

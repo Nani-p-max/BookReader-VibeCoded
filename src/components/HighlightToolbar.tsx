@@ -4,6 +4,10 @@ import { HIGHLIGHT_COLORS } from '../types'
 interface HighlightToolbarProps {
   position: { x: number; y: number }
   onHighlight: (color: HighlightColor) => void
+  /** Mouse selections get Note; touch selections additionally get Sentence/Copy. */
+  onNote?: () => void
+  onExpandSentence?: () => void
+  onCopy?: () => void
 }
 
 const COLOR_LABELS: Record<HighlightColor, string> = {
@@ -14,11 +18,17 @@ const COLOR_LABELS: Record<HighlightColor, string> = {
 }
 
 /**
- * Selection toolbar shown after drag-selecting text: highlight colors only.
- * (Word meanings are looked up by double-clicking a word — see the readers'
- * double-click handlers.)
+ * Selection toolbar after drag-selecting text: highlight colours, plus
+ * Note always, and Sentence/Copy on touch selections (multi-line sentence
+ * handling is unreliable with native touch handles alone).
  */
-export function HighlightToolbar({ position, onHighlight }: HighlightToolbarProps) {
+export function HighlightToolbar({
+  position,
+  onHighlight,
+  onNote,
+  onExpandSentence,
+  onCopy,
+}: HighlightToolbarProps) {
   return (
     <div
       className="highlight-toolbar"
@@ -35,10 +45,45 @@ export function HighlightToolbar({ position, onHighlight }: HighlightToolbarProp
             title={`Highlight ${COLOR_LABELS[color]}`}
             aria-label={`Highlight ${COLOR_LABELS[color]}`}
             onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => e.preventDefault()}
             onClick={() => onHighlight(color)}
           />
         ))}
       </div>
+      {(onExpandSentence || onCopy || onNote) && <div className="toolbar-divider" />}
+      {onExpandSentence && (
+        <button
+          type="button"
+          className="toolbar-action"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onExpandSentence}
+          title="Expand selection to the full sentence"
+        >
+          Sentence
+        </button>
+      )}
+      {onCopy && (
+        <button
+          type="button"
+          className="toolbar-action"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onCopy}
+          title="Copy selected text"
+        >
+          Copy
+        </button>
+      )}
+      {onNote && (
+        <button
+          type="button"
+          className="toolbar-action"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onNote}
+          title="Add a note for this selection"
+        >
+          Note
+        </button>
+      )}
     </div>
   )
 }

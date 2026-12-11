@@ -193,6 +193,45 @@ export function createAnchorFromRange(
   }
 }
 
+/** Expands [start, end) outward to sentence boundaries in normalized text. */
+export function sentenceBounds(
+  text: string,
+  start: number,
+  end: number,
+): { start: number; end: number } {
+  let s = Math.max(0, start)
+  while (s > 0) {
+    const i = s - 1
+    const ch = text[i] ?? ''
+    if (ch === '.' || ch === '!' || ch === '?') {
+      const next = text[i + 1] ?? ''
+      if (next === '' || /\s/.test(next)) break
+    }
+    if (ch === '\n') break
+    s--
+  }
+  while (s < text.length && text[s] === ' ') s++
+
+  const findSentenceEnd = (from: number): number => {
+    let i = Math.max(0, from)
+    while (i < text.length) {
+      const ch = text[i] ?? ''
+      if (ch === '.' || ch === '!' || ch === '?') {
+        let j = i + 1
+        while (j < text.length && /["”')\]]/.test(text[j] ?? '')) j++
+        const next = text[j] ?? ''
+        if (next === '' || /\s/.test(next)) return j
+      }
+      i++
+    }
+    return text.length
+  }
+  const firstEnd = findSentenceEnd(s)
+  let e = firstEnd >= end ? firstEnd : findSentenceEnd(Math.max(s, end - 1))
+  while (e > s && text[e - 1] === ' ') e--
+  return { start: s, end: Math.max(s, e) }
+}
+
 function contextScore(index: NormalizedTextIndex, anchor: TextAnchor, at: number): number {
   let score = 0
   const prefixLen = Math.min(anchor.prefix.length, CONTEXT_LENGTH)

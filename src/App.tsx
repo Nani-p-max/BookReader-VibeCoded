@@ -13,7 +13,7 @@ import { BookOpenIcon, CloseIcon } from './components/icons'
 // EPUB/DOCX support (parsers + reader) loads on demand so PDF readers
 // don't pay for mammoth/fflate in the initial bundle.
 const TextBookViewer = lazy(() => import('./components/TextBookViewer'))
-import type { AiDefinition, Book, BookFormat, BookStatus, Highlight, HighlightColor, Note } from './types'
+import type { AiDefinition, AnchorRect, Book, BookFormat, BookStatus, Highlight, HighlightColor, Note } from './types'
 import { lookupWordWithAi } from './utils/dictionary'
 import { getPdfInfo } from './utils/pdf-info'
 import { fetchOnlineCover } from './utils/cover-fetch'
@@ -109,7 +109,8 @@ export default function App() {
   const [dictWord, setDictWord] = useState('')
   const [dictEntry, setDictEntry] = useState<AiDefinition | null>(null)
   const [dictLoading, setDictLoading] = useState(false)
-  const [dictPosition, setDictPosition] = useState({ x: 0, y: 0 })
+  const [dictAnchor, setDictAnchor] = useState<AnchorRect>({ left: 8, top: 8, right: 8, bottom: 8 })
+  const [dictNonce, setDictNonce] = useState(0)
   const [showDict, setShowDict] = useState(false)
 
   const [toast, setToast] = useState<{ kind: 'error' | 'success'; message: string } | null>(null)
@@ -226,6 +227,19 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+  }, [showDict])
+
+  // Starting a new text selection dismisses the definition popup (the
+  // define flow itself clears the selection before opening, so this does
+  // not fight double-tap/double-click lookups).
+  useEffect(() => {
+    if (!showDict) return
+    function onSelectionChange() {
+      const sel = window.getSelection()
+      if (sel && !sel.isCollapsed && sel.toString().trim()) setShowDict(false)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
   }, [showDict])
 
   const activeBook = books.find((b) => b.id === activeBookId) ?? null
@@ -634,17 +648,25 @@ export default function App() {
 
   function handleAddNoteFromSelection(text: string, page: number) {
     setSidePanel('notes')
+    setMobilePanel('notes')
     void handleAddNote(`"${text}"\n\n`, page)
+  }
+
+  function handleAddNoteForHighlight(highlight: Highlight) {
+    setSidePanel('notes')
+    setMobilePanel('notes')
+    void handleAddNote(`"${highlight.text}"\n\n`, highlight.page, highlight.id)
   }
 
   /* --------------------------------- Define --------------------------------- */
   async function handleDefineWord(
     word: string,
     contextSentence: string,
-    position: { x: number; y: number },
+    anchor: AnchorRect,
   ) {
     setDictWord(word)
-    setDictPosition(position)
+    setDictAnchor(anchor)
+    setDictNonce((n) => n + 1)
     setShowDict(true)
     setDictLoading(true)
     setDictEntry(null)
@@ -706,7 +728,13 @@ export default function App() {
       {view !== 'shelf' && (
       <header className="app-header lh-app-header">
         <div className="lh-header-bar lh-app-bar">
-        <div className="brand">
+        <button
+          type="button"
+          className="brand brand-button"
+          onClick={goToLanding}
+          aria-label="BookwormLens — about page"
+          title="About BookwormLens"
+        >
           <span className="brand-icon" aria-hidden="true">
             <svg viewBox="0 0 64 64" className="lh-logo">
               <rect width="64" height="64" rx="14" fill="#141414" />
@@ -721,10 +749,10 @@ export default function App() {
             </svg>
           </span>
           <span className="brand-text">
-            <h1>BookwormLens</h1>
-            <p className="tagline">PDF · EPUB · DOCX — on this device</p>
+            <span className="brand-name">BookwormLens</span>
+            <span className="tagline">PDF · EPUB · DOCX — on this device</span>
           </span>
-        </div>
+        </button>
         <div className="header-right">
           <button
             type="button"
@@ -848,6 +876,8 @@ export default function App() {
               onAddHighlight={handleAddHighlight}
               onDefineWord={handleDefineWord}
               onAddNoteFromSelection={handleAddNoteFromSelection}
+              onAddNoteForHighlight={handleAddNoteForHighlight}
+              onCopied={() => showToast('Copied to clipboard', 'success')}
               onDeleteHighlight={handleDeleteHighlight}
               onUpdateHighlightColor={handleRecolorHighlight}
               defaultColor={settings.defaultHighlightColor}
@@ -877,6 +907,8 @@ export default function App() {
               onAddHighlight={handleAddHighlight}
               onDefineWord={handleDefineWord}
               onAddNoteFromSelection={handleAddNoteFromSelection}
+              onAddNoteForHighlight={handleAddNoteForHighlight}
+              onCopied={() => showToast('Copied to clipboard', 'success')}
               onDeleteHighlight={handleDeleteHighlight}
               onUpdateHighlightColor={handleRecolorHighlight}
               />
@@ -990,16 +1022,14 @@ export default function App() {
       )}
 
       {showDict && (
-        <>
-          <div className="overlay" onClick={() => setShowDict(false)} />
-          <DictionaryPopup
-            word={dictWord}
-            entry={dictEntry}
-            loading={dictLoading}
-            position={dictPosition}
-            onClose={() => setShowDict(false)}
-          />
-        </>
+        <DictionaryPopup
+          word={dictWord}
+          entry={dictEntry}
+          loading={dictLoading}
+          anchor={dictAnchor}
+          nonce={dictNonce}
+          onClose={() => setShowDict(false)}
+        />
       )}
     </div>
   )

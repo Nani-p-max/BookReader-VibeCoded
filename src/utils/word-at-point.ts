@@ -102,15 +102,23 @@ export function rangeBetween(a: CaretPoint, b: CaretPoint): Range | null {
  * equivalent of a mouse double-click (mobile browsers have no dblclick
  * on text selection handles, and double-tap often zooms instead).
  */
+export interface WordAtPoint {
+  word: string
+  node: Text
+  rect: { left: number; top: number; right: number; bottom: number }
+}
+
 export function getWordAtPoint(
   clientX: number,
   clientY: number,
   container: HTMLElement,
-): { word: string; node: Text } | null {
+): WordAtPoint | null {
   const caret = getCaretAtPoint(clientX, clientY, container)
   if (!caret) return null
   const range = expandToWordRange(caret)
   if (!range) return null
   const word = range.toString().replace(/^['’-]+|['’-]+$/g, '')
-  return word ? { word, node: caret.node } : null
+  if (!word) return null
+  const r = range.getBoundingClientRect()
+  return { word, node: caret.node, rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
 }

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import type { Book } from '../types'
 import {
@@ -76,14 +76,29 @@ interface HeroBook {
   band: string
 }
 
-const SAMPLE_BOOKS: HeroBook[] = [
-  { title: 'Pride and Prejudice', author: 'Jane Austen', bg: '#ECEAE4', fg: '#141414', band: '#C8372D' },
-  { title: "Alice's Adventures in Wonderland", author: 'Lewis Carroll', bg: '#B3202A', fg: '#F4F2ED', band: '#F4F2ED' },
-  { title: 'Moby Dick', author: 'Herman Melville', bg: '#121212', fg: '#EDEBE6', band: '#BFC6CF' },
-  { title: 'Dracula', author: 'Bram Stoker', bg: '#232226', fg: '#EDEBE6', band: '#5B8FD0' },
-  { title: 'Frankenstein', author: 'Mary Shelley', bg: '#3E5A49', fg: '#F4F2ED', band: '#C9A0B5' },
-  { title: 'The Adventures of Sherlock Holmes', author: 'Arthur Conan Doyle', bg: '#383D63', fg: '#F4F2ED', band: '#C6D93B' },
+const SAMPLE_BOOKS: (HeroBook & { gid: number })[] = [
+  { gid: 1342, title: 'Pride and Prejudice', author: 'Jane Austen', bg: '#ECEAE4', fg: '#141414', band: '#C8372D' },
+  { gid: 11, title: "Alice's Adventures in Wonderland", author: 'Lewis Carroll', bg: '#B3202A', fg: '#F4F2ED', band: '#F4F2ED' },
+  { gid: 2701, title: 'Moby Dick', author: 'Herman Melville', bg: '#121212', fg: '#EDEBE6', band: '#BFC6CF' },
+  { gid: 345, title: 'Dracula', author: 'Bram Stoker', bg: '#232226', fg: '#EDEBE6', band: '#5B8FD0' },
+  { gid: 84, title: 'Frankenstein', author: 'Mary Shelley', bg: '#3E5A49', fg: '#F4F2ED', band: '#C9A0B5' },
+  { gid: 1661, title: 'The Adventures of Sherlock Holmes', author: 'Arthur Conan Doyle', bg: '#383D63', fg: '#F4F2ED', band: '#C6D93B' },
+  { gid: 174, title: 'The Picture of Dorian Gray', author: 'Oscar Wilde', bg: '#EFEBE2', fg: '#141414', band: '#D9A42B' },
+  { gid: 98, title: 'A Tale of Two Cities', author: 'Charles Dickens', bg: '#2F63A6', fg: '#F4F2ED', band: '#F4F2ED' },
+  { gid: 1260, title: 'Jane Eyre', author: 'Charlotte Brontë', bg: '#4C76B6', fg: '#F4F2ED', band: '#F4F2ED' },
+  { gid: 768, title: 'Wuthering Heights', author: 'Emily Brontë', bg: '#ECEAE4', fg: '#141414', band: '#2A6FB5' },
+  { gid: 120, title: 'Treasure Island', author: 'Robert Louis Stevenson', bg: '#B3202A', fg: '#F4F2ED', band: '#F4F2ED' },
+  { gid: 1232, title: 'The Prince', author: 'Niccolò Machiavelli', bg: '#ECEAE4', fg: '#141414', band: '#7A5B3A' },
 ]
+
+function shuffled<T>(items: T[]): T[] {
+  const copy = [...items]
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j] as T, copy[i] as T]
+  }
+  return copy
+}
 
 function AboutBook3D({
   book,
@@ -95,6 +110,7 @@ function AboutBook3D({
   onOpen: () => void
 }) {
   const bookRef = useRef<HTMLDivElement>(null)
+  const [coverFailed, setCoverFailed] = useState(false)
 
   function handleMouseMove(event: MouseEvent<HTMLButtonElement>) {
     const el = bookRef.current
@@ -132,8 +148,14 @@ function AboutBook3D({
           style={{ '--bg': book.bg, '--fg': book.fg, '--band': book.band } as Record<string, string>}
         >
           <div className="about-face about-front">
-            {book.cover ? (
-              <img src={book.cover} alt="" className="about-cover-img" draggable={false} />
+            {book.cover && !coverFailed ? (
+              <img
+                src={book.cover}
+                alt=""
+                className="about-cover-img"
+                draggable={false}
+                onError={() => setCoverFailed(true)}
+              />
             ) : (
               <div className="about-cover-generated">
                 <span className="about-band-top" aria-hidden="true" />
@@ -158,7 +180,6 @@ function AboutBook3D({
 export function LandingPage({
   bookCount,
   hasActiveBook,
-  books,
   onEnterReader,
   onImportBook,
   installAvailable,
@@ -171,20 +192,22 @@ export function LandingPage({
       ? 'Open your library'
       : 'Open the reader'
 
-  const heroBooks: HeroBook[] =
-    books && books.length > 0
-      ? books.slice(0, 7).map((b, i) => {
-          const sample = SAMPLE_BOOKS[i % SAMPLE_BOOKS.length] as HeroBook
-          return {
-            title: b.title ?? b.name,
-            author: b.author ?? (b.format ?? 'pdf').toUpperCase(),
-            cover: b.coverDataUrl,
-            bg: sample.bg,
-            fg: sample.fg,
-            band: sample.band,
-          }
-        })
-      : SAMPLE_BOOKS
+  // Random classics on every visit (real Gutenberg covers), independent of
+  // whatever is currently on the reader's shelf.
+  const heroBooks: HeroBook[] = useMemo(
+    () =>
+      shuffled(SAMPLE_BOOKS)
+        .slice(0, 7)
+        .map((b) => ({
+          title: b.title,
+          author: b.author,
+          cover: `https://www.gutenberg.org/cache/epub/${b.gid}/${b.gid}-cover.png`,
+          bg: b.bg,
+          fg: b.fg,
+          band: b.band,
+        })),
+    [],
+  )
 
   function handleFile(file: File | undefined) {
     if (file) onImportBook(file)
@@ -286,9 +309,7 @@ export function LandingPage({
             </div>
             <div className="about-shelf-floor" aria-hidden="true" />
             <p className="about-shelf-hint">
-              {books && books.length > 0
-                ? 'Your books, standing on the shelf — hover to tilt, click to open your library.'
-                : 'Hover a book to turn it toward you — click to open your bookshelf.'}
+              A random shelf from the classics — hover to tilt a book, click to open your library.
             </p>
 
             <div className="about-proof" aria-label="At a glance">

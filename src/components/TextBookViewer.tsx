@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
-import type { Highlight, HighlightColor, TextAnchor } from '../types'
+import type { AnchorRect, Highlight, HighlightColor, TextAnchor } from '../types'
 import { HIGHLIGHT_COLORS } from '../types'
 import { HighlightToolbar } from './HighlightToolbar'
 import { CloseIcon } from './icons'
@@ -14,6 +14,9 @@ import {
   buildNormalizedTextIndex,
   createAnchorFromRange,
   findRangeForAnchor,
+  normalizedOffsetFor,
+  rangeFromNormalizedOffsets,
+  sentenceBounds,
 } from '../utils/text-anchor'
 
 interface TextBookViewerProps {
@@ -26,8 +29,10 @@ interface TextBookViewerProps {
   highlights: Highlight[]
   onLocationChange: (chapterPage: number) => void
   onAddHighlight: (highlight: Omit<Highlight, 'id' | 'createdAt'>) => void
-  onDefineWord: (word: string, contextSentence: string, position: { x: number; y: number }) => void
+  onDefineWord: (word: string, contextSentence: string, anchor: AnchorRect) => void
   onAddNoteFromSelection: (text: string, page: number) => void
+  onAddNoteForHighlight?: (highlight: Highlight) => void
+  onCopied?: () => void
   onDeleteHighlight: (highlightId: string) => void
   onUpdateHighlightColor: (highlightId: string, color: HighlightColor) => void
 }
@@ -36,6 +41,7 @@ interface SelectionState {
   text: string
   context: string
   anchor: TextAnchor
+  touch?: boolean
   toolbarPos: { x: number; y: number }
 }
 
@@ -54,6 +60,9 @@ export default function TextBookViewer({
   onLocationChange,
   onAddHighlight,
   onDefineWord,
+  onAddNoteFromSelection,
+  onAddNoteForHighlight,
+  onCopied,
   onDeleteHighlight,
   onUpdateHighlightColor,
 }: TextBookViewerProps) {
@@ -215,13 +224,15 @@ export default function TextBookViewer({
   /* ------------------------------- Selection ------------------------------- */
   const pointerDownRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
+  const lastPointerTypeRef = useRef<string>('mouse')
+  const [touchSelecting, setTouchSelecting] = useState(false)
   const suppressSelectionRef = useRef(0)
   const lastDefineRef = useRef<{ word: string; at: number } | null>(null)
   const tapDownRef = useRef<{ x: number; y: number; t: number } | null>(null)
   const lastTapRef = useRef<{ x: number; y: number; t: number } | null>(null)
   const selectionTimerRef = useRef<number | undefined>(undefined)
 
-  const computeSelection = useCallback(() => {
+  const computeSelection = useCallback((isTouch = false) => {
     const sel = window.getSelection()
     let text = sel?.toString().trim() ?? ''
     if (!sel || !text || sel.isCollapsed || sel.rangeCount === 0) {
@@ -268,12 +279,17 @@ export default function TextBookViewer({
 
     const rangeRect = range.getBoundingClientRect()
     const centerX = rangeRect.left + rangeRect.width / 2
+    const halfToolbar = isTouch ? 175 : 130
     setSelection({
       text,
       context: extractSentenceContext(index.text, anchor.quote),
       anchor,
+      touch: isTouch,
       toolbarPos: {
-        x: Math.max(130, Math.min(centerX, window.innerWidth - 130)),
+        x: Math.min(
+          Math.max(centerX, halfToolbar),
+          Math.max(halfToolbar, window.innerWidth - halfToolbar),
+        ),
         y: Math.max(70, rangeRect.top - 8),
       },
     })
@@ -298,7 +314,11 @@ export default function TextBookViewer({
           anchor?.nodeType === Node.ELEMENT_NODE
             ? (anchor as Element)
             : anchor?.parentElement
-        if (el?.closest('[data-chapter-index]')) computeSelection()
+        if (el?.closest('[data-chapter-index]')) {
+          computeSelection(
+            lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen',
+          )
+        }
       }, 180)
     }
     function resetPointer() {
@@ -324,17 +344,14 @@ export default function TextBookViewer({
     return false
   }
 
-  function openDefinition(rawText: string, context: string, clientX: number, clientY: number) {
+  function openDefinition(rawText: string, context: string, anchor: AnchorRect) {
     const word = firstWordOf(rawText)
     const duplicate = noteDefine(word)
     window.getSelection()?.removeAllRanges()
     setSelection(null)
     setEditing(null)
     if (duplicate) return
-    onDefineWord(word, context, {
-      x: Math.max(130, Math.min(clientX, window.innerWidth - 130)),
-      y: Math.max(70, clientY - 8),
-    })
+    onDefineWord(word, context, anchor)
   }
 
   function chapterBodyText(chapterIndex: number): string {
@@ -356,7 +373,7 @@ export default function TextBookViewer({
     const context = body
       ? extractSentenceContext(buildNormalizedTextIndex(body).text, hit.word)
       : hit.word
-    openDefinition(hit.word, context, clientX, clientY)
+    openDefinition(hit.word, context, hit.rect)
   }
 
   const longPressTimerRef = useRef<number | undefined>(undefined)
@@ -388,6 +405,7 @@ export default function TextBookViewer({
     sel.removeAllRanges()
     const wordRange = expandToWordRange(caret)
     if (wordRange) sel.addRange(wordRange)
+    setTouchSelecting(true)
 
     const wordStart: CaretPoint = wordRange
       ? { node: wordRange.startContainer as Text, offset: wordRange.startOffset }
@@ -427,7 +445,8 @@ export default function TextBookViewer({
       if (upEvent.pointerId !== pointerId) return
       cleanup()
       touchSelectRef.current = null
-      computeSelection()
+      setTouchSelecting(false)
+      computeSelection(true)
     }
     const onTouchMove = (touchEvent: TouchEvent) => {
       touchEvent.preventDefault()
@@ -451,6 +470,7 @@ export default function TextBookViewer({
   function handlePointerDown(event: ReactPointerEvent) {
     if (activePointerIdRef.current !== null) return
     activePointerIdRef.current = event.pointerId
+    lastPointerTypeRef.current = event.pointerType
     pointerDownRef.current = true
     tapDownRef.current = { x: event.clientX, y: event.clientY, t: performance.now() }
     if (event.pointerType === 'touch' || event.pointerType === 'pen') {
@@ -514,7 +534,14 @@ export default function TextBookViewer({
           chapterBodyText(highlight.anchor?.chapterIndex ?? 0),
           highlight.text,
         )
-        openDefinition(highlight.text, context, event.clientX, event.clientY)
+        const mr = markEl?.getBoundingClientRect()
+        openDefinition(
+          highlight.text,
+          context,
+          mr
+            ? { left: mr.left, top: mr.top, right: mr.right, bottom: mr.bottom }
+            : { left: event.clientX, top: event.clientY, right: event.clientX, bottom: event.clientY },
+        )
       } else if (
         !(event.target as Element).closest?.('button, input, select, textarea, img')
       ) {
@@ -535,6 +562,55 @@ export default function TextBookViewer({
     })
     window.getSelection()?.removeAllRanges()
     setSelection(null)
+  }
+
+  function handleNoteFromSelection() {
+    if (!selection) return
+    onAddNoteFromSelection(selection.text, selection.anchor.chapterIndex + 1)
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+  }
+
+  function expandSelectionToSentence() {
+    if (!selection || !scrollRef.current) return
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    const parent =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as Element)
+        : range.startContainer.parentElement
+    const section = parent?.closest<HTMLElement>('[data-chapter-index]')
+    const body = section?.querySelector<HTMLElement>('.text-chapter-body')
+    if (!body) return
+    const index = buildNormalizedTextIndex(body)
+    const start = normalizedOffsetFor(index, range.startContainer, range.startOffset, 'start')
+    const end = normalizedOffsetFor(index, range.endContainer, range.endOffset, 'end')
+    const bounds = sentenceBounds(index.text, start, end)
+    const expanded = rangeFromNormalizedOffsets(index, bounds.start, bounds.end)
+    if (!expanded) return
+    sel.removeAllRanges()
+    sel.addRange(expanded)
+    computeSelection(selection.touch)
+  }
+
+  async function copySelectionText() {
+    if (!selection) return
+    const text = selection.text
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      document.execCommand('copy')
+      ta.remove()
+    }
+    onCopied?.()
   }
 
   /** Double-click: show the word's meaning immediately, clearing the
@@ -558,8 +634,12 @@ export default function TextBookViewer({
       : text
 
     const rangeRect = sel.getRangeAt(0).getBoundingClientRect()
-    const centerX = rangeRect.left + rangeRect.width / 2
-    openDefinition(text, context, centerX, rangeRect.top)
+    openDefinition(text, context, {
+      left: rangeRect.left,
+      top: rangeRect.top,
+      right: rangeRect.right,
+      bottom: rangeRect.bottom,
+    })
   }
 
   function handleClick(event: ReactMouseEvent) {
@@ -683,6 +763,7 @@ export default function TextBookViewer({
 
         <div
           className="pdf-scroll text-book-scroll"
+          style={touchSelecting ? { touchAction: 'none' } : undefined}
           ref={scrollRef}
           onScroll={handleScroll}
           onMouseUp={handleMouseUp}
@@ -708,7 +789,13 @@ export default function TextBookViewer({
       </div>
 
       {selection && (
-        <HighlightToolbar position={selection.toolbarPos} onHighlight={handleHighlight} />
+        <HighlightToolbar
+          position={selection.toolbarPos}
+          onHighlight={handleHighlight}
+          onNote={handleNoteFromSelection}
+          onExpandSentence={selection.touch ? expandSelectionToSentence : undefined}
+          onCopy={selection.touch ? () => void copySelectionText() : undefined}
+        />
       )}
 
       {activeEditing && (
@@ -735,6 +822,17 @@ export default function TextBookViewer({
             ))}
           </div>
           <div className="toolbar-divider" />
+          <button
+            type="button"
+            className="toolbar-action"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onAddNoteForHighlight?.(activeEditing.highlight)
+              setEditing(null)
+            }}
+          >
+            Note
+          </button>
           <button
             type="button"
             className="toolbar-action toolbar-action-danger"
