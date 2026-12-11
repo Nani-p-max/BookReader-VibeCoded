@@ -232,6 +232,7 @@ export default function App() {
   function enterFocusMode() {
     setMobilePanel(null)
     setFocusMode(true)
+    void document.documentElement.requestFullscreen?.().catch(() => undefined)
   }
 
   useEffect(() => {
@@ -240,7 +241,28 @@ export default function App() {
       if (e.key === 'Escape') setFocusMode(false)
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+
+    let wakeLock: { release?: () => Promise<void> } | null = null
+    let released = false
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> }
+    }
+    nav.wakeLock
+      ?.request('screen')
+      .then((sentinel) => {
+        if (released) void sentinel.release().catch(() => undefined)
+        else wakeLock = sentinel
+      })
+      .catch(() => undefined)
+
+    return () => {
+      released = true
+      window.removeEventListener('keydown', onKey)
+      void wakeLock?.release?.().catch(() => undefined)
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.().catch(() => undefined)
+      }
+    }
   }, [focusMode])
 
   /* ------------------------------ Esc closes dict ------------------------------ */
