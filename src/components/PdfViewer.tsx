@@ -366,8 +366,11 @@ export default function PdfViewer({
   const [assumedPtSize, setAssumedPtSize] = useState({ width: 0, height: 0 })
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 })
   // The pages list (thumbnails) is shown by default while reading — the
-  // in-reader book list was removed in favour of My Shelf.
-  const [drawer, setDrawer] = useState<DrawerPanel>('thumbs')
+  // in-reader book list was removed in favour of My Shelf. On narrow
+  // screens the drawer would overlay the page, so it starts closed there.
+  const [drawer, setDrawer] = useState<DrawerPanel>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 900 ? 'thumbs' : null,
+  )
   const [readerMode, setReaderMode] = useState<ReaderMode>('continuous')
   const lastSyncedPageRef = useRef(0)
   const continuousScrollRafRef = useRef<number | undefined>(undefined)
@@ -485,7 +488,10 @@ export default function PdfViewer({
     const observer = new ResizeObserver(update)
     observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [drawer, readerMode])
+    // `loading` matters: on first mount the spinner replaces the scroll
+    // container, so the observer must re-attach once it actually exists —
+    // otherwise containerSize stays 0 and Fit Width/height never apply.
+  }, [drawer, readerMode, loading])
 
   /* ------------------------------ Zoom/fit ------------------------------ */
   const zoomBy = useCallback(

@@ -65,8 +65,11 @@ export default function TextBookViewer({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [currentChapter, setCurrentChapter] = useState(() => Math.max(0, page - 1))
-  // Chapter list shown by default while reading (no in-reader book list).
-  const [tocOpen, setTocOpen] = useState(true)
+  // Chapter list shown by default while reading (no in-reader book list);
+  // closed by default on narrow screens where it would overlay the page.
+  const [tocOpen, setTocOpen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 900,
+  )
   const [selection, setSelection] = useState<SelectionState | null>(null)
   const [editing, setEditing] = useState<EditingHighlight | null>(null)
   const [fontSize, setFontSize] = useState(18)
