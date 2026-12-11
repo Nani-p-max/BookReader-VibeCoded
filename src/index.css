@@ -2168,6 +2168,7 @@ input, select, textarea {
   --lh-muted: #666;
   --lh-line: #e5e5e5;
   --lh-tag: #f0f0f0;
+  height: 100vh;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -2874,4 +2875,91 @@ input, select, textarea {
     transition: none;
   }
   .lh-detail.lh-shown .lh-rise { animation: none; }
+}
+
+/* ============================================
+   Mobile browsers — restructured layouts
+   Reader: notes + page drawers become overlays (never squeeze
+   the page), touch targets grow, safe areas respected.
+   ============================================ */
+
+@media (max-width: 900px) {
+  .header-panel-toggle { display: inline-flex; }
+
+  .app-body { position: relative; }
+
+  .app .side-panel {
+    position: fixed;
+    top: 64px;
+    right: 0;
+    bottom: 0;
+    width: min(330px, 88vw);
+    z-index: 60;
+    transform: translateX(105%);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow: -14px 0 34px rgba(10, 10, 10, 0.2);
+  }
+  .app-body.show-notes .side-panel { transform: none; }
+  .app-body.show-notes::after {
+    content: '';
+    position: fixed;
+    inset: 64px 0 0;
+    background: rgba(10, 10, 10, 0.35);
+    z-index: 59;
+  }
+
+  .app .viewer-drawer {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: min(280px, 84vw);
+    height: auto;
+    z-index: 40;
+    box-shadow: 14px 0 34px rgba(10, 10, 10, 0.18);
+  }
+
+  .app .pdf-scroll { padding: 12px; }
+  .app .continuous-pages { padding: 12px 8px 28px; gap: 12px; }
+  .app .text-book-inner { padding: 20px 16px 48px; }
+  .app .settings-modal { width: min(440px, 94vw); max-height: 92dvh; }
+  .app .color-btn { width: 32px; height: 32px; }
+  .app .highlight-swatch { width: 22px; height: 22px; }
+
+  .lh-app-header { height: 64px; padding: 10px 12px 0; }
+  .lh-app-bar { height: 52px; }
+}
+
+@media (max-width: 640px) {
+  .lh-app-header .tagline { display: none; }
+  .lh-app-header .lh-hide-sm { display: none; }
+  .lh-app-header .brand-text {
+    position: absolute;
+    width: 1px; height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+  .lh-app-header .brand-text h1 { font-size: 16px; }
+  .lh-app-header .brand-icon svg { width: 26px; height: 26px; }
+  .lh-app-header .header-right { gap: 4px; }
+  .lh-app-header .header-right .btn-sm { min-height: 40px; padding: 0 12px; }
+
+  .app .pdf-toolbar { gap: 8px; padding: 8px 10px; }
+  .app .btn-sm { min-height: 40px; }
+  .app input,
+  .app textarea,
+  .app select { font-size: 16px; /* prevents iOS focus zoom */ }
+  .app .page-jump-input { width: 52px; }
+  .app .text-current-chapter { max-width: 38vw; }
+
+  .app .toast {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .app .highlight-toolbar { max-width: calc(100vw - 16px); }
+  .discover-search .lh-btn-ink { width: 100%; justify-content: center; }
 }

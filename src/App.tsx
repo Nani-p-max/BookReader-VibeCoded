@@ -744,11 +744,11 @@ export default function App() {
           >
             My Shelf
           </button>
-          <button type="button" className="btn btn-sm" onClick={goToLanding} aria-label="Back to the landing page">
+          <button type="button" className="btn btn-sm lh-hide-sm" onClick={goToLanding} aria-label="Back to the landing page">
             About
           </button>
           {installPrompt && (
-            <button type="button" className="btn btn-sm" onClick={handleInstall}>
+            <button type="button" className="btn btn-sm lh-hide-sm" onClick={handleInstall}>
               Install app
             </button>
           )}
@@ -792,6 +792,12 @@ export default function App() {
       ) : (
       <div
         className={`app-body${mobilePanel === 'library' ? ' show-library' : ''}${mobilePanel === 'notes' ? ' show-notes' : ''}`}
+        onClick={(e) => {
+          // Mobile: tapping outside the notes drawer (backdrop / page) closes it.
+          if (mobilePanel === 'notes' && !(e.target as HTMLElement).closest('.side-panel')) {
+            setMobilePanel(null)
+          }
+        }}
       >
         <main className="reader-main" id="main-content" tabIndex={-1} ref={mainRef} aria-label="Reader">
           {importing && (

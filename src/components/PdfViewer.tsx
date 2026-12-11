@@ -354,7 +354,9 @@ export default function PdfViewer({
   const [totalPages, setTotalPages] = useState(0)
   const [toc, setToc] = useState<TocItem[]>([])
   const [customScale, setCustomScale] = useState(initialZoom)
-  const [fitMode, setFitMode] = useState<FitMode>('custom')
+  const [fitMode, setFitMode] = useState<FitMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 820 ? 'fitWidth' : 'custom',
+  )
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selection, setSelection] = useState<SelectionState | null>(null)
