@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { MouseEvent as ReactMouseEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import type { Highlight, HighlightColor, TextAnchor } from '../types'
 import { HIGHLIGHT_COLORS } from '../types'
 import { HighlightToolbar } from './HighlightToolbar'
@@ -8,6 +8,8 @@ import type { TextChapter } from '../utils/html'
 import { parseEpub } from '../utils/epub'
 import { parseDocx } from '../utils/docx'
 import { extractSentenceContext, firstWordOf } from '../utils/text'
+import { expandToWordRange, getCaretAtPoint, getWordAtPoint, rangeBetween } from '../utils/word-at-point'
+import type { CaretPoint } from '../utils/word-at-point'
 import {
   buildNormalizedTextIndex,
   createAnchorFromRange,
@@ -211,10 +213,17 @@ export default function TextBookViewer({
   }, [chapters, highlights])
 
   /* ------------------------------- Selection ------------------------------- */
-  function handleMouseUp() {
+  const pointerDownRef = useRef(false)
+  const suppressSelectionRef = useRef(0)
+  const lastDefineRef = useRef<{ word: string; at: number } | null>(null)
+  const tapDownRef = useRef<{ x: number; y: number; t: number } | null>(null)
+  const lastTapRef = useRef<{ x: number; y: number; t: number } | null>(null)
+  const selectionTimerRef = useRef<number | undefined>(undefined)
+
+  const computeSelection = useCallback(() => {
     const sel = window.getSelection()
     const text = sel?.toString().trim() ?? ''
-    if (!sel || !text || sel.isCollapsed || !scrollRef.current) {
+    if (!sel || !text || sel.isCollapsed || sel.rangeCount === 0) {
       setSelection(null)
       return
     }
@@ -250,6 +259,193 @@ export default function TextBookViewer({
         y: Math.max(70, rangeRect.top - 8),
       },
     })
+  }, [])
+
+  function handleMouseUp() {
+    computeSelection()
+  }
+
+  // Touch selections are adjusted via native handles AFTER finger-up;
+  // track selectionchange (debounced, pointer released) like the PDF reader.
+  useEffect(() => {
+    function onSelectionChange() {
+      if (pointerDownRef.current) return
+      window.clearTimeout(selectionTimerRef.current)
+      selectionTimerRef.current = window.setTimeout(() => {
+        if (Date.now() < suppressSelectionRef.current) return
+        const sel = window.getSelection()
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
+        const anchor = sel.anchorNode
+        const el =
+          anchor?.nodeType === Node.ELEMENT_NODE
+            ? (anchor as Element)
+            : anchor?.parentElement
+        if (el?.closest('[data-chapter-index]')) computeSelection()
+      }, 180)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.clearTimeout(selectionTimerRef.current)
+    }
+  }, [computeSelection])
+
+  function noteDefine(word: string): boolean {
+    const now = Date.now()
+    if (lastDefineRef.current?.word === word && now - lastDefineRef.current.at < 900) return true
+    lastDefineRef.current = { word, at: now }
+    suppressSelectionRef.current = now + 900
+    return false
+  }
+
+  function openDefinition(rawText: string, context: string, clientX: number, clientY: number) {
+    const word = firstWordOf(rawText)
+    if (noteDefine(word)) return
+    window.getSelection()?.removeAllRanges()
+    setSelection(null)
+    setEditing(null)
+    onDefineWord(word, context, {
+      x: Math.max(130, Math.min(clientX, window.innerWidth - 130)),
+      y: Math.max(70, clientY - 8),
+    })
+  }
+
+  function chapterBodyText(chapterIndex: number): string {
+    const section = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-chapter-index="${chapterIndex}"]`,
+    )
+    const body = section?.querySelector<HTMLElement>('.text-chapter-body')
+    return body ? buildNormalizedTextIndex(body).text : ''
+  }
+
+  function defineWordAtPoint(clientX: number, clientY: number) {
+    if (!scrollRef.current) return
+    const hit = getWordAtPoint(clientX, clientY, scrollRef.current)
+    if (!hit) return
+
+    const parent = hit.node.parentElement
+    const section = parent?.closest<HTMLElement>('[data-chapter-index]')
+    const body = section?.querySelector<HTMLElement>('.text-chapter-body')
+    const context = body
+      ? extractSentenceContext(buildNormalizedTextIndex(body).text, hit.word)
+      : hit.word
+    openDefinition(hit.word, context, clientX, clientY)
+  }
+
+  const longPressTimerRef = useRef<number | undefined>(undefined)
+  const touchSelectRef = useRef<{
+    caret: CaretPoint
+    container: HTMLElement
+    cleanup: () => void
+  } | null>(null)
+
+  /** Long-press then drag selection (touch), mirroring the PDF reader. */
+  function startTouchSelection(clientX: number, clientY: number) {
+    const container = scrollRef.current
+    if (!container) return
+    const caret = getCaretAtPoint(clientX, clientY, container)
+    if (!caret) return
+
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    const wordRange = expandToWordRange(caret)
+    if (wordRange) sel.addRange(wordRange)
+
+    const anchor: CaretPoint = wordRange
+      ? { node: wordRange.startContainer as Text, offset: wordRange.startOffset }
+      : caret
+    const onMove = (moveEvent: PointerEvent) => {
+      moveEvent.preventDefault()
+      const next = getCaretAtPoint(moveEvent.clientX, moveEvent.clientY, container)
+      if (!next) return
+      const range = rangeBetween(anchor, next)
+      if (!range) return
+      const current = window.getSelection()
+      current?.removeAllRanges()
+      current?.addRange(range)
+    }
+    const onContextMenu = (ctxEvent: Event) => {
+      ctxEvent.preventDefault()
+    }
+    const onUp = () => {
+      cleanup()
+      touchSelectRef.current = null
+      computeSelection()
+    }
+    const onTouchMove = (touchEvent: TouchEvent) => {
+      touchEvent.preventDefault()
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('contextmenu', onContextMenu, true)
+    }
+    touchSelectRef.current = { caret: anchor, container, cleanup }
+    window.addEventListener('touchmove', onTouchMove, { passive: false })
+    window.addEventListener('pointermove', onMove, { passive: false })
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('contextmenu', onContextMenu, true)
+  }
+
+  function handlePointerDown(event: ReactPointerEvent) {
+    pointerDownRef.current = true
+    tapDownRef.current = { x: event.clientX, y: event.clientY, t: performance.now() }
+    if (event.pointerType === 'touch') {
+      const { clientX, clientY } = event
+      window.clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = window.setTimeout(() => {
+        startTouchSelection(clientX, clientY)
+      }, 450)
+    }
+  }
+
+  function handlePointerMove(event: ReactPointerEvent) {
+    if (touchSelectRef.current) return
+    const down = tapDownRef.current
+    if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 28) {
+      window.clearTimeout(longPressTimerRef.current)
+    }
+  }
+
+  function handlePointerUp(event: ReactPointerEvent) {
+    pointerDownRef.current = false
+    window.clearTimeout(longPressTimerRef.current)
+    if (event.pointerType !== 'touch') return
+    const down = tapDownRef.current
+    if (!down) return
+    const now = performance.now()
+    const isTap =
+      now - down.t < 350 &&
+      Math.hypot(event.clientX - down.x, event.clientY - down.y) < 14
+    if (!isTap) {
+      lastTapRef.current = null
+      return
+    }
+    const last = lastTapRef.current
+    lastTapRef.current = { x: event.clientX, y: event.clientY, t: now }
+    if (
+      last &&
+      now - last.t < 500 &&
+      Math.hypot(event.clientX - last.x, event.clientY - last.y) < 30
+    ) {
+      // Double-tap on an existing highlight defines its word too.
+      const markEl = (event.target as Element).closest?.('mark[data-highlight-id]')
+      const highlightId = markEl ? (markEl as HTMLElement).dataset.highlightId : undefined
+      const highlight = highlightId ? highlights.find((h) => h.id === highlightId) : undefined
+      if (highlight) {
+        const context = extractSentenceContext(
+          chapterBodyText(highlight.anchor?.chapterIndex ?? 0),
+          highlight.text,
+        )
+        openDefinition(highlight.text, context, event.clientX, event.clientY)
+      } else {
+        defineWordAtPoint(event.clientX, event.clientY)
+      }
+    }
   }
 
   function handleHighlight(color: HighlightColor) {
@@ -288,12 +484,7 @@ export default function TextBookViewer({
 
     const rangeRect = sel.getRangeAt(0).getBoundingClientRect()
     const centerX = rangeRect.left + rangeRect.width / 2
-    window.getSelection()?.removeAllRanges()
-    setSelection(null)
-    onDefineWord(firstWordOf(text), context, {
-      x: Math.max(130, Math.min(centerX, window.innerWidth - 130)),
-      y: Math.max(70, rangeRect.top - 8),
-    })
+    openDefinition(text, context, centerX, rangeRect.top)
   }
 
   function handleClick(event: ReactMouseEvent) {
@@ -421,6 +612,9 @@ export default function TextBookViewer({
           onMouseUp={handleMouseUp}
           onClick={handleClick}
           onDoubleClick={handleDoubleClick}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+          onPointerMove={handlePointerMove}
         >
           <div className="text-book-inner" style={{ fontSize }}>
             {chapters.map((chapter, i) => (

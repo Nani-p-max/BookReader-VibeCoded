@@ -1107,6 +1107,13 @@ input, select, textarea {
 .textLayer ::selection {
   background: var(--hl-yellow);
 }
+/* Touch: vertical panning scrolls, horizontal drags remain available for
+   long-press text selection extension (not claimed as a scroll gesture). */
+.textLayer,
+.pdf-canvas,
+.text-chapter-body {
+  touch-action: pan-y;
+}
 
 .highlight-layer { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; }
 .highlight-rect {
