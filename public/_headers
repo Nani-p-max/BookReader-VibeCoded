@@ -1,7 +1,7 @@
 # Security + caching headers (Cloudflare Pages / Netlify compatible)
 # CSP notes:
 #  - worker-src 'self' blob:  pdf.js worker
-#  - img-src https:           book covers from Google Books / Open Library
+#  - img-src https:           book covers from Google Books / Open Library / Internet Archive
 #  - connect-src              catalog APIs, AI providers, download sources,
 #                             and local AI endpoints (Ollama etc. on localhost)
 #  - style-src 'unsafe-inline' is required for React inline style attributes
