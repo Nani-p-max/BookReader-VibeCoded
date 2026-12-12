@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import {
-  displayAuthor,
-  fetchDiscoverCatalog,
-  POPULAR_SEARCHES,
-  type CatalogSource,
-  type DiscoverBook,
-} from '../utils/discover-catalog'
 import { downloadBookFile } from '../utils/download-book'
+import {
+  buildGutendexSearchUrl,
+  displayAuthor,
+  fetchCatalogPage,
+  type CatalogBook,
+} from '../utils/discover-catalog'
 
 interface DiscoverPageProps {
   onImportBook: (file: File, opts?: { openAfterImport?: boolean }) => Promise<boolean>
@@ -15,130 +14,211 @@ interface DiscoverPageProps {
   onNotify: (message: string, kind?: 'error' | 'success') => void
 }
 
-function DiscoverCover({ book, priority }: { book: DiscoverBook; priority?: boolean }) {
-  const [failed, setFailed] = useState(false)
+const POPULAR_SEARCHES = [
+  'Jane Austen',
+  'Sherlock Holmes',
+  'Science fiction',
+  'Philosophy',
+  'Mark Twain',
+  'Poetry',
+]
 
-  if (book.cover && !failed) {
-    return (
-      <img
-        src={book.cover}
-        alt=""
-        loading={priority ? 'eager' : 'lazy'}
-        fetchPriority={priority ? 'high' : undefined}
-        onError={() => setFailed(true)}
-      />
-    )
-  }
+function BookCover({
+  cover,
+  title,
+  author,
+}: {
+  cover?: string
+  title: string
+  author?: string
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  const showImage = Boolean(cover && failedUrl !== cover)
 
   return (
-    <div className="discover-cover-generated">
-      <span className="discover-cover-title">{book.title}</span>
-      <span className="discover-cover-author">
-        {book.authors[0] ? displayAuthor(book.authors[0]) : ''}
-      </span>
+    <div className="discover-cover">
+      {showImage ? (
+        <img
+          src={cover}
+          alt=""
+          loading="lazy"
+          onError={() => {
+            if (cover) setFailedUrl(cover)
+          }}
+          onLoad={(e) => {
+            // Open Library can serve a 1x1 blank placeholder GIF when a cover is missing.
+            if (
+              cover &&
+              (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1)
+            ) {
+              setFailedUrl(cover)
+            }
+          }}
+        />
+      ) : (
+        <div className="discover-cover-generated">
+          <span className="discover-cover-title">{title}</span>
+          <span className="discover-cover-author">{author ? displayAuthor(author) : ''}</span>
+        </div>
+      )}
     </div>
   )
 }
 
 export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: DiscoverPageProps) {
   const [query, setQuery] = useState('')
-  const [activeQuery, setActiveQuery] = useState('')
-  const [results, setResults] = useState<DiscoverBook[]>([])
-  const [page, setPage] = useState(1)
-  const [hasMore, setHasMore] = useState(false)
-  const [source, setSource] = useState<CatalogSource>('openlibrary')
+  const [committedQuery, setCommittedQuery] = useState('')
+  const [results, setResults] = useState<CatalogBook[]>([])
+  const [nextUrl, setNextUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [downloadingId, setDownloadingId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [failedLoadMore, setFailedLoadMore] = useState(false)
+  const [downloadingKeys, setDownloadingKeys] = useState<Set<string>>(() => new Set())
 
   const requestIdRef = useRef(0)
-  const abortRef = useRef<AbortController | null>(null)
+  const catalogAbortRef = useRef<AbortController | null>(null)
+  const inFlightDownloadsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
-
-  const loadCatalog = useCallback(
-    async (
-      term: string,
-      opts?: {
-        page?: number
-        append?: boolean
-        preferredSource?: Exclude<CatalogSource, 'curated'>
-      },
-    ) => {
-      const requestId = ++requestIdRef.current
-      abortRef.current?.abort()
-      const controller = new AbortController()
-      abortRef.current = controller
-
-      const append = opts?.append ?? false
-      const targetPage = opts?.page ?? 1
-
-      if (append) {
-        setLoadingMore(true)
-      } else {
-        setLoading(true)
-        setActiveQuery(term)
-      }
-
-      try {
-        const data = await fetchDiscoverCatalog(term, {
-          page: targetPage,
-          preferredSource: opts?.preferredSource,
-          signal: controller.signal,
-        })
-        if (controller.signal.aborted || requestId !== requestIdRef.current) return
-
-        setResults((prev) => {
-          if (!append) return data.books
-          const seen = new Set(prev.map((b) => b.id))
-          return [...prev, ...data.books.filter((b) => !seen.has(b.id))]
-        })
-        setPage(data.page)
-        setHasMore(data.hasMore)
-        setSource(data.source)
-        setNotice(data.notice ?? null)
-      } catch {
-        if (controller.signal.aborted || requestId !== requestIdRef.current) return
-        setNotice('Could not load more books. Please try again.')
-      } finally {
-        if (requestId === requestIdRef.current && mountedRef.current) {
-          setLoading(false)
-          setLoadingMore(false)
-        }
-      }
-    },
-    [],
-  )
 
   useEffect(() => {
     mountedRef.current = true
-    const frame = requestAnimationFrame(() => {
-      void loadCatalog('')
-    })
     return () => {
       mountedRef.current = false
-      cancelAnimationFrame(frame)
-      abortRef.current?.abort()
+      catalogAbortRef.current?.abort()
     }
-  }, [loadCatalog])
+  }, [])
+
+  const runSearch = useCallback(async (term: string) => {
+    const cleanTerm = term.trim()
+    catalogAbortRef.current?.abort()
+    const controller = new AbortController()
+    catalogAbortRef.current = controller
+    const requestId = ++requestIdRef.current
+
+    setCommittedQuery(cleanTerm)
+    setLoading(true)
+    setLoadingMore(false)
+    setNextUrl(null)
+    setFailedLoadMore(false)
+    setError(null)
+
+    try {
+      const page = await fetchCatalogPage(buildGutendexSearchUrl(cleanTerm), {
+        append: false,
+        term: cleanTerm,
+        signal: controller.signal,
+      })
+      if (!mountedRef.current || requestId !== requestIdRef.current) return
+      setResults(page.books)
+      setNextUrl(page.nextUrl)
+      setError(page.warning)
+    } catch {
+      if (!mountedRef.current || requestId !== requestIdRef.current || controller.signal.aborted) {
+        return
+      }
+      setError('Could not load the book catalog. Please try again.')
+    } finally {
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
+    }
+  }, [])
+
+  const handleLoadMore = useCallback(async () => {
+    if (!nextUrl || loading || loadingMore) return
+    const targetUrl = nextUrl
+
+    catalogAbortRef.current?.abort()
+    const controller = new AbortController()
+    catalogAbortRef.current = controller
+    const requestId = ++requestIdRef.current
+
+    setLoadingMore(true)
+    setFailedLoadMore(false)
+
+    try {
+      const page = await fetchCatalogPage(targetUrl, {
+        append: true,
+        term: committedQuery,
+        signal: controller.signal,
+      })
+      if (!mountedRef.current || requestId !== requestIdRef.current) return
+      setResults((prev) => {
+        const seen = new Set(prev.map((b) => b.uid))
+        return [...prev, ...page.books.filter((b) => !seen.has(b.uid))]
+      })
+      setNextUrl(page.nextUrl)
+      setError(null)
+    } catch {
+      if (!mountedRef.current || requestId !== requestIdRef.current || controller.signal.aborted) {
+        return
+      }
+      setFailedLoadMore(true)
+      setError('Could not load more books. Please try again.')
+    } finally {
+      if (mountedRef.current && requestId === requestIdRef.current) {
+        setLoadingMore(false)
+      }
+    }
+  }, [committedQuery, loading, loadingMore, nextUrl])
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      void runSearch('')
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [runSearch])
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault()
-    void loadCatalog(query)
+    void runSearch(query)
   }
 
-  async function handleDownload(book: DiscoverBook, ext: 'epub' | 'pdf') {
-    const key = `${book.id}-${ext}`
-    setDownloadingId(key)
+  function handleRetry() {
+    if (failedLoadMore && nextUrl) {
+      void handleLoadMore()
+    } else {
+      void runSearch(committedQuery)
+    }
+  }
+
+  async function handleDownload(book: CatalogBook, ext: 'epub' | 'pdf') {
+    const formatUrl = ext === 'epub' ? book.epubUrl : book.pdfUrl
+    if (!formatUrl && book.id <= 0) return
+
+    const key = `${book.uid}:${ext}`
+    if (inFlightDownloadsRef.current.has(key)) return
+    inFlightDownloadsRef.current.add(key)
+
+    setDownloadingKeys((prev) => {
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+
     try {
       const file = await downloadBookFile(book, ext)
+      if (!mountedRef.current) return
       await onImportBook(file, { openAfterImport: false })
-    } catch {
+    } catch (err) {
       if (mountedRef.current) {
-        onNotify(`Download failed for "${book.title}". Try the other format or another edition.`)
+        const detail =
+          err instanceof Error && err.message
+            ? err.message
+            : `Download failed for "${book.title}". Please try again.`
+        onNotify(detail, 'error')
       }
     } finally {
-      if (mountedRef.current) setDownloadingId(null)
+      inFlightDownloadsRef.current.delete(key)
+      if (mountedRef.current) {
+        setDownloadingKeys((prev) => {
+          const next = new Set(prev)
+          next.delete(key)
+          return next
+        })
+      }
     }
   }
 
@@ -146,17 +226,13 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
     <div className="discover-page">
       <div className="discover-inner">
         <div className="discover-head">
-          <button type="button" className="lh-text-link discover-back-btn" onClick={onBackToShelf}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-              <path d="M19 12H5" />
-              <path d="m12 19-7-7 7-7" />
-            </svg>
-            <span>My Shelf</span>
+          <button type="button" className="lh-text-link" onClick={onBackToShelf}>
+            ← My Shelf
           </button>
           <h1>Discover books</h1>
           <p className="discover-sub">
-            Free public-domain classics from Open Library, Internet Archive, and Standard Ebooks:
-            download one and it lands straight on your shelf, cover and all.
+            Free classics from Project Gutenberg and Standard Ebooks — download one and it lands
+            straight on your shelf, cover and all.
           </p>
         </div>
 
@@ -168,34 +244,43 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
             placeholder="Search by title or author…"
             aria-label="Search books"
           />
-          <button type="submit" className="lh-btn-ink" disabled={loading}>
-            {loading ? 'Searching…' : 'Search'}
+          <button
+            type="submit"
+            className="lh-btn-ink"
+            disabled={loading && query.trim() === committedQuery}
+          >
+            {loading && query.trim() === committedQuery ? 'Searching…' : 'Search'}
           </button>
         </form>
 
         <div className="discover-chips" aria-label="Popular searches">
-          {POPULAR_SEARCHES.map((term) => (
-            <button
-              key={term}
-              type="button"
-              className="discover-chip"
-              onClick={() => {
-                setQuery(term)
-                void loadCatalog(term)
-              }}
-            >
-              {term}
-            </button>
-          ))}
+          {POPULAR_SEARCHES.map((term) => {
+            const active = committedQuery.toLowerCase() === term.toLowerCase()
+            return (
+              <button
+                key={term}
+                type="button"
+                className="discover-chip"
+                aria-pressed={active}
+                onClick={() => {
+                  setQuery(term)
+                  void runSearch(term)
+                }}
+              >
+                {term}
+              </button>
+            )
+          })}
         </div>
 
-        {notice && (
+        {error && (
           <div className="discover-error" role="alert">
-            <span>{notice}</span>
+            <span>{error}</span>
             <button
               type="button"
               className="lh-btn-ghost"
-              onClick={() => void loadCatalog(activeQuery)}
+              disabled={loading || loadingMore}
+              onClick={handleRetry}
             >
               Retry
             </button>
@@ -213,22 +298,34 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
             ))}
           </div>
         ) : results.length === 0 ? (
-          <p className="discover-empty">No books matched your search. Try another title or author.</p>
+          <div className="discover-empty">
+            <p>No books matched your search. Try another title or author.</p>
+            {committedQuery && (
+              <button
+                type="button"
+                className="lh-btn-ghost"
+                onClick={() => {
+                  setQuery('')
+                  void runSearch('')
+                }}
+              >
+                Show popular classics
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="discover-grid">
-              {results.map((book, idx) => {
-                const busyEpub = downloadingId === `${book.id}-epub`
-                const busyPdf = downloadingId === `${book.id}-pdf`
-                const busy = busyEpub || busyPdf
+              {results.map((book) => {
+                const busyEpub = downloadingKeys.has(`${book.uid}:epub`)
+                const busyPdf = downloadingKeys.has(`${book.uid}:pdf`)
+                const busyBook = busyEpub || busyPdf
+                const hasEpub = Boolean(book.epubUrl)
+                const hasPdf = Boolean(book.pdfUrl)
+
                 return (
-                  <article key={book.id} className="discover-card">
-                    <div className="discover-book-stage">
-                      <span className="discover-book-spine" aria-hidden="true" />
-                      <div className="discover-cover">
-                        <DiscoverCover key={book.cover ?? book.id} book={book} priority={idx < 2} />
-                      </div>
-                    </div>
+                  <article key={book.uid} className="discover-card">
+                    <BookCover cover={book.cover} title={book.title} author={book.authors[0]} />
                     <div className="discover-card-body">
                       <h3 title={book.title}>{book.title}</h3>
                       <p className="discover-author">
@@ -241,28 +338,28 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
                           ))}
                         </p>
                       )}
-                      {typeof book.editions === 'number' && book.editions > 0 ? (
-                        <p className="discover-downloads">
-                          {book.editions.toLocaleString()} editions
-                        </p>
-                      ) : typeof book.downloads === 'number' && book.downloads > 0 ? (
+                      {typeof book.downloads === 'number' && book.downloads > 0 && (
                         <p className="discover-downloads">
                           {book.downloads.toLocaleString()} downloads
                         </p>
-                      ) : null}
+                      )}
                       <div className="discover-actions">
                         <button
                           type="button"
-                          className="lh-btn-ink discover-download-btn"
-                          disabled={busy}
+                          className={`${hasEpub || !hasPdf ? 'lh-btn-ink' : 'lh-btn-ghost'} discover-download-btn`}
+                          disabled={busyBook || !hasEpub}
+                          data-busy={busyEpub ? 'true' : undefined}
+                          title={!hasEpub ? 'EPUB not available for this edition' : undefined}
                           onClick={() => void handleDownload(book, 'epub')}
                         >
                           {busyEpub ? 'Downloading…' : 'EPUB'}
                         </button>
                         <button
                           type="button"
-                          className="lh-btn-ghost discover-download-btn"
-                          disabled={busy}
+                          className={`${!hasEpub && hasPdf ? 'lh-btn-ink' : 'lh-btn-ghost'} discover-download-btn`}
+                          disabled={busyBook || !hasPdf}
+                          data-busy={busyPdf ? 'true' : undefined}
+                          title={!hasPdf ? 'PDF not available for this edition' : undefined}
                           onClick={() => void handleDownload(book, 'pdf')}
                         >
                           {busyPdf ? 'Downloading…' : 'PDF'}
@@ -274,19 +371,13 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
               })}
             </div>
 
-            {hasMore && (
+            {nextUrl && (
               <div className="discover-more-row">
                 <button
                   type="button"
                   className="lh-btn-ghost"
                   disabled={loadingMore}
-                  onClick={() =>
-                    void loadCatalog(activeQuery, {
-                      page: page + 1,
-                      append: true,
-                      preferredSource: source === 'curated' ? undefined : source,
-                    })
-                  }
+                  onClick={() => void handleLoadMore()}
                 >
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
@@ -297,10 +388,14 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
 
         <p className="discover-foot">
           Books are free, public-domain editions from{' '}
-          <a href="https://openlibrary.org" target="_blank" rel="noreferrer">Open Library</a>,{' '}
-          <a href="https://archive.org" target="_blank" rel="noreferrer">Internet Archive</a>, and{' '}
-          <a href="https://standardebooks.org" target="_blank" rel="noreferrer">Standard Ebooks</a>.
-          Downloads go straight into your local library: no account, and nothing leaves this device
+          <a href="https://www.gutenberg.org" target="_blank" rel="noreferrer">
+            Project Gutenberg
+          </a>{' '}
+          and{' '}
+          <a href="https://standardebooks.org" target="_blank" rel="noreferrer">
+            Standard Ebooks
+          </a>
+          . Downloads go straight into your local library — no account, nothing leaves this device
           afterwards.
         </p>
       </div>
