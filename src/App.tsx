@@ -5,10 +5,11 @@ import { NotesPanel } from './components/NotesPanel'
 import { HighlightsPanel } from './components/HighlightsPanel'
 // pdf.js is heavy; load the PDF reader on demand (initial page stays light).
 const PdfViewer = lazy(() => import('./components/PdfViewer'))
-import { LandingPage } from './components/LandingPage'
+const LandingPage = lazy(() => import('./components/LandingPage'))
 import { ShelfPage } from './components/ShelfPage'
 import { DiscoverPage } from './components/DiscoverPage'
-import { BookOpenIcon, CloseIcon } from './components/icons'
+import { BrandMark, EmptyCodexGraphic } from './components/BrandMark'
+import { CloseIcon } from './components/icons'
 
 // EPUB/DOCX support (parsers + reader) loads on demand so PDF readers
 // don't pay for mammoth/fflate in the initial bundle.
@@ -772,15 +773,26 @@ export default function App() {
 
   if (view === 'landing') {
     return (
-      <LandingPage
-        books={books}
-        bookCount={books.length}
-        hasActiveBook={activeBook !== null}
-        onEnterReader={enterReader}
-        onImportBook={handleLandingImport}
-        installAvailable={installPrompt !== null}
-        onInstall={handleInstall}
-      />
+      <Suspense
+        fallback={
+          <div
+            className="lantern-boot"
+            style={{ minHeight: '100vh', background: '#000000' }}
+            role="status"
+            aria-label="Loading BookwormLens"
+          />
+        }
+      >
+        <LandingPage
+          books={books}
+          bookCount={books.length}
+          hasActiveBook={activeBook !== null}
+          onEnterReader={enterReader}
+          onImportBook={handleLandingImport}
+          installAvailable={installPrompt !== null}
+          onInstall={handleInstall}
+        />
+      </Suspense>
     )
   }
 
@@ -811,21 +823,11 @@ export default function App() {
           title="About BookwormLens"
         >
           <span className="brand-icon" aria-hidden="true">
-            <svg viewBox="0 0 64 64" className="lh-logo">
-              <rect width="64" height="64" rx="14" fill="#141414" />
-              <g transform="scale(2)">
-                <path d="M6 7h5.5A3.5 3.5 0 0 1 15 10.5v13A2.6 2.6 0 0 0 12.6 21H6z" fill="#faf5eb" />
-                <path d="M26 7h-5.5A3.5 3.5 0 0 0 17 10.5v13a2.6 2.6 0 0 1 2.4-2.5H26z" fill="#faf5eb" />
-                <path d="M9 11h4M9 14.5h4M19 11h4M19 14.5h4" stroke="#141414" strokeWidth="1.6" strokeLinecap="round" />
-                <rect x="8.6" y="17" width="6.8" height="2.4" rx="1.2" fill="#ffd83d" />
-                <circle cx="21" cy="19" r="6.5" fill="rgba(255,216,61,0.28)" stroke="#f5b83d" strokeWidth="2.2" />
-                <path d="M25.5 23.5L29 27" stroke="#f5b83d" strokeWidth="3" strokeLinecap="round" />
-              </g>
-            </svg>
+            <BrandMark className="lh-logo" />
           </span>
           <span className="brand-text">
             <span className="brand-name">BookwormLens</span>
-            <span className="tagline">PDF · EPUB · DOCX — on this device</span>
+            <span className="tagline">PDF, EPUB, DOCX on this device</span>
           </span>
         </button>
         <div className="header-right">
@@ -913,7 +915,7 @@ export default function App() {
           {!importing && !activeBook && (
             <div className="reader-placeholder">
               <div className="placeholder-icon" aria-hidden="true">
-                <BookOpenIcon />
+                <EmptyCodexGraphic className="empty-codex-svg" />
               </div>
               <h2>Welcome to BookwormLens</h2>
               <p>Import a PDF, EPUB, or DOCX from My Shelf to start reading.</p>

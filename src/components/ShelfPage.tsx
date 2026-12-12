@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { Book, BookStatus } from '../types'
+import { BrandMark, EmptyCodexGraphic } from './BrandMark'
 import { CloseIcon } from './icons'
 
 /**
@@ -45,22 +46,20 @@ const STATUS_LABELS: Record<BookStatus, string> = {
   finished: 'Finished',
 }
 
-// Per-book cover palettes (bg / fg / band), assigned in shelf order.
+// Per-book archival bookbinding palettes (bg / fg / band), assigned in shelf order.
 const PALETTES: { bg: string; fg: string; band: string }[] = [
-  { bg: '#232226', fg: '#EDEBE6', band: '#5B8FD0' },
-  { bg: '#121212', fg: '#EDEBE6', band: '#BFC6CF' },
-  { bg: '#B3202A', fg: '#F4F2ED', band: '#F4F2ED' },
-  { bg: '#ECEAE4', fg: '#141414', band: '#C8372D' },
-  { bg: '#383D63', fg: '#F4F2ED', band: '#C6D93B' },
-  { bg: '#EFEBE2', fg: '#141414', band: '#D9A42B' },
-  { bg: '#4C76B6', fg: '#F4F2ED', band: '#F4F2ED' },
-  { bg: '#ECEAE4', fg: '#141414', band: '#2A6FB5' },
-  { bg: '#ECEAE4', fg: '#141414', band: '#6E6A2E' },
-  { bg: '#2F63A6', fg: '#F4F2ED', band: '#F4F2ED' },
-  { bg: '#3E5A49', fg: '#F4F2ED', band: '#C9A0B5' },
-  { bg: '#ECEAE4', fg: '#141414', band: '#B23A2E' },
-  { bg: '#141012', fg: '#F4F2ED', band: '#D21F2C' },
-  { bg: '#ECEAE4', fg: '#141414', band: '#7A5B3A' },
+  { bg: '#1D2430', fg: '#F1F3F6', band: '#C43E22' },
+  { bg: '#6E2228', fg: '#F7F4EE', band: '#E5DEC9' },
+  { bg: '#263B32', fg: '#F3F5F2', band: '#C8A352' },
+  { bg: '#E7E4DC', fg: '#171B22', band: '#B83B24' },
+  { bg: '#263954', fg: '#F1F3F6', band: '#D9C89A' },
+  { bg: '#32363D', fg: '#F1F3F6', band: '#89A4C7' },
+  { bg: '#DCD6C8', fg: '#171B22', band: '#284B70' },
+  { bg: '#4E5434', fg: '#F6F4EC', band: '#E3D5A8' },
+  { bg: '#69442E', fg: '#F7F3EC', band: '#D9B166' },
+  { bg: '#1B2D47', fg: '#F1F3F6', band: '#D24C2F' },
+  { bg: '#ECEAE4', fg: '#171B22', band: '#3D5E4C' },
+  { bg: '#232226', fg: '#EDEBE6', band: '#BFC6CF' },
 ]
 
 function mod(n: number, m: number): number {
@@ -146,6 +145,7 @@ export function ShelfPage({
   const liveRef = useRef<HTMLParagraphElement>(null)
   const sectionRef = useRef<HTMLElement>(null)
   const detailRef = useRef<HTMLDivElement>(null)
+  const posterBookRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const openBookBtnRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -667,22 +667,32 @@ export function ShelfPage({
   const posterPalette =
     PALETTES[mod(detailIndex ?? 0, PALETTES.length)] ?? PALETTES[0]
 
+  function handlePosterPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== 'mouse' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return
+    }
+    const bookEl = posterBookRef.current
+    if (!bookEl) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2
+    const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2
+    const ry = Math.max(-8, Math.min(8, nx * 8))
+    const rx = Math.max(-6, Math.min(6, -ny * 6))
+    bookEl.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
+  }
+
+  function resetPosterTilt() {
+    if (posterBookRef.current) {
+      posterBookRef.current.style.transform = ''
+    }
+  }
+
   return (
     <div className="lh-page">
       <header className="lh-header">
         <div className="lh-header-bar">
           <button type="button" className="lh-brand" onClick={onGoLanding} aria-label="BookwormLens home">
-            <svg viewBox="0 0 64 64" aria-hidden="true" className="lh-logo">
-              <rect width="64" height="64" rx="14" fill="#141414" />
-              <g transform="scale(2)">
-                <path d="M6 7h5.5A3.5 3.5 0 0 1 15 10.5v13A2.6 2.6 0 0 0 12.6 21H6z" fill="#faf5eb" />
-                <path d="M26 7h-5.5A3.5 3.5 0 0 0 17 10.5v13a2.6 2.6 0 0 1 2.4-2.5H26z" fill="#faf5eb" />
-                <path d="M9 11h4M9 14.5h4M19 11h4M19 14.5h4" stroke="#141414" strokeWidth="1.6" strokeLinecap="round" />
-                <rect x="8.6" y="17" width="6.8" height="2.4" rx="1.2" fill="#ffd83d" />
-                <circle cx="21" cy="19" r="6.5" fill="rgba(255,216,61,0.28)" stroke="#f5b83d" strokeWidth="2.2" />
-                <path d="M25.5 23.5L29 27" stroke="#f5b83d" strokeWidth="3" strokeLinecap="round" />
-              </g>
-            </svg>
+            <BrandMark className="lh-logo" />
             <span className="lh-brand-name">BookwormLens</span>
           </button>
 
@@ -786,8 +796,9 @@ export function ShelfPage({
 
           {books.length === 0 ? (
             <div className="lh-empty">
+              <EmptyCodexGraphic className="empty-codex-svg" />
               <h2>The shelf is empty</h2>
-              <p>Import a PDF, EPUB, or DOCX — we will fetch its real cover from the internet and put it here.</p>
+              <p>Import a PDF, EPUB, or DOCX: we will fetch its real cover from the internet and put it here.</p>
               <button type="button" className="lh-btn-ink" onClick={() => fileInputRef.current?.click()}>
                 Import your first book
               </button>
@@ -905,31 +916,38 @@ export function ShelfPage({
 
         {detailBook && (
           <>
-            <div className="lh-poster">
-              {detailBook.coverDataUrl ? (
-                <img
-                  src={detailBook.coverDataUrl}
-                  alt={`Cover of ${detailBook.title ?? detailBook.name}`}
-                  className="lh-poster-img"
-                />
-              ) : (
-                <div
-                  className="lh-poster-generated"
-                  style={{
-                    backgroundColor: posterPalette.bg,
-                    color: posterPalette.fg,
-                  }}
-                >
-                  <span className="lh-cover-title">{detailBook.title ?? detailBook.name}</span>
-                  <span className="lh-cover-author">{detailBook.author ?? ''}</span>
-                </div>
-              )}
+            <div
+              className="lh-poster"
+              onPointerMove={handlePosterPointerMove}
+              onPointerLeave={resetPosterTilt}
+            >
+              <div ref={posterBookRef} className="lh-poster-book3d">
+                {detailBook.coverDataUrl ? (
+                  <img
+                    src={detailBook.coverDataUrl}
+                    alt={`Cover of ${detailBook.title ?? detailBook.name}`}
+                    className="lh-poster-img"
+                  />
+                ) : (
+                  <div
+                    className="lh-poster-generated"
+                    style={{
+                      backgroundColor: posterPalette.bg,
+                      color: posterPalette.fg,
+                    }}
+                  >
+                    <span className="lh-cover-title">{detailBook.title ?? detailBook.name}</span>
+                    <span className="lh-cover-author">{detailBook.author ?? ''}</span>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="lh-detail-body">
               <div className="lh-rise" style={{ animationDelay: '60ms' }}>
                 <span className="lh-detail-kicker">
-                  {pad2((detailIndex ?? 0) + 1)} · {STATUS_LABELS[statusOf(detailBook)]}
+                  <span>{pad2((detailIndex ?? 0) + 1)}</span>
+                  <span>{STATUS_LABELS[statusOf(detailBook)]}</span>
                 </span>
               </div>
               <div className="lh-rise" style={{ animationDelay: '105ms' }}>
@@ -937,12 +955,17 @@ export function ShelfPage({
               </div>
               <div className="lh-rise" style={{ animationDelay: '150ms' }}>
                 <p className="lh-detail-summary">
-                  {detailBook.author ? `${detailBook.author} · ` : ''}
-                  {(detailBook.format ?? 'pdf').toUpperCase()} · {detailBook.pageCount}{' '}
-                  {(detailBook.format ?? 'pdf') === 'pdf' ? 'pages' : 'chapters'}
-                  {detailBook.pageCount > 0
-                    ? ` · Page ${detailBook.lastPage} of ${detailBook.pageCount} (${Math.round((detailBook.lastPage / detailBook.pageCount) * 100)}%)`
-                    : ''}
+                  {detailBook.author && <span>{detailBook.author}</span>}
+                  <span>{(detailBook.format ?? 'pdf').toUpperCase()}</span>
+                  <span>
+                    {detailBook.pageCount}{' '}
+                    {(detailBook.format ?? 'pdf') === 'pdf' ? 'pages' : 'chapters'}
+                  </span>
+                  {detailBook.pageCount > 0 && (
+                    <span>
+                      Page {detailBook.lastPage} of {detailBook.pageCount} ({Math.round((detailBook.lastPage / detailBook.pageCount) * 100)}%)
+                    </span>
+                  )}
                 </p>
               </div>
 

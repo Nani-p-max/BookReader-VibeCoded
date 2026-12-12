@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { downloadBookFile, type DownloadableBook } from '../utils/download-book'
+import {
+  displayAuthor,
+  fetchDiscoverCatalog,
+  POPULAR_SEARCHES,
+  type CatalogSource,
+  type DiscoverBook,
+} from '../utils/discover-catalog'
+import { downloadBookFile } from '../utils/download-book'
 
 interface DiscoverPageProps {
   onImportBook: (file: File, opts?: { openAfterImport?: boolean }) => Promise<boolean>
@@ -8,177 +15,119 @@ interface DiscoverPageProps {
   onNotify: (message: string, kind?: 'error' | 'success') => void
 }
 
-interface GutendexBook {
-  id: number
-  title: string
-  authors: { name: string }[]
-  subjects?: string[]
-  download_count?: number
-  formats: Record<string, string>
-}
+function DiscoverCover({ book, priority }: { book: DiscoverBook; priority?: boolean }) {
+  const [failed, setFailed] = useState(false)
 
-interface GutendexResponse {
-  results: GutendexBook[]
-  next: string | null
-}
-
-const CURATED: DownloadableBook[] = [
-  { id: 1342, title: 'Pride and Prejudice', authors: ['Austen, Jane'] },
-  { id: 11, title: "Alice's Adventures in Wonderland", authors: ['Carroll, Lewis'] },
-  { id: 84, title: 'Frankenstein; or, The Modern Prometheus', authors: ['Shelley, Mary Wollstonecraft'] },
-  { id: 1661, title: 'The Adventures of Sherlock Holmes', authors: ['Doyle, Arthur Conan'] },
-  { id: 2701, title: 'Moby Dick; or, The Whale', authors: ['Melville, Herman'] },
-  { id: 345, title: 'Dracula', authors: ['Stoker, Bram'] },
-  { id: 174, title: 'The Picture of Dorian Gray', authors: ['Wilde, Oscar'] },
-  { id: 98, title: 'A Tale of Two Cities', authors: ['Dickens, Charles'] },
-]
-
-const POPULAR_SEARCHES = ['Jane Austen', 'Sherlock Holmes', 'Science fiction', 'Philosophy', 'Mark Twain', 'Poetry']
-
-/** "Austen, Jane" -> "Jane Austen" for display. */
-function displayAuthor(name: string): string {
-  if (name.includes(',')) {
-    const [last, rest] = name.split(',').map((s) => s.trim())
-    return `${rest} ${last}`.trim()
+  if (book.cover && !failed) {
+    return (
+      <img
+        src={book.cover}
+        alt=""
+        loading={priority ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : undefined}
+        onError={() => setFailed(true)}
+      />
+    )
   }
-  return name
-}
 
-function toDownloadable(book: GutendexBook): DownloadableBook & { epubUrl?: string; pdfUrl?: string; cover?: string; subjects: string[]; downloads?: number } {
-  const epubKey = Object.keys(book.formats).find((k) => k.startsWith('text/epub'))
-  const pdfKey = Object.keys(book.formats).find((k) => k.startsWith('application/pdf'))
-  return {
-    id: book.id,
-    title: book.title,
-    authors: book.authors.map((a) => a.name),
-    epubUrl: epubKey ? book.formats[epubKey] : undefined,
-    pdfUrl: pdfKey ? book.formats[pdfKey] : undefined,
-    cover: book.formats['image/jpeg'],
-    subjects: book.subjects ?? [],
-    downloads: book.download_count,
-  }
+  return (
+    <div className="discover-cover-generated">
+      <span className="discover-cover-title">{book.title}</span>
+      <span className="discover-cover-author">
+        {book.authors[0] ? displayAuthor(book.authors[0]) : ''}
+      </span>
+    </div>
+  )
 }
-
-type BookWithExtras = ReturnType<typeof toDownloadable>
 
 export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: DiscoverPageProps) {
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<BookWithExtras[]>([])
-  const [nextUrl, setNextUrl] = useState<string | null>(null)
+  const [activeQuery, setActiveQuery] = useState('')
+  const [results, setResults] = useState<DiscoverBook[]>([])
+  const [page, setPage] = useState(1)
+  const [hasMore, setHasMore] = useState(false)
+  const [source, setSource] = useState<CatalogSource>('openlibrary')
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
-  const [usingCurated, setUsingCurated] = useState(false)
+
   const requestIdRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
 
-  const searchOpenLibrary = useCallback(async (term: string): Promise<BookWithExtras[]> => {
-    const q = term.trim() || 'classic literature'
-    const params = new URLSearchParams({
-      q,
-      fields: 'title,author_name,cover_i,subject',
-      limit: '24',
-    })
-    const response = await fetch(`https://openlibrary.org/search.json?${params.toString()}`, {
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!response.ok) throw new Error('Open Library search failed')
-    const data = (await response.json()) as {
-      docs?: { title?: string; author_name?: string[]; cover_i?: number; subject?: string[] }[]
-    }
-    return (data.docs ?? [])
-      .filter((d) => d.title)
-      .map((d, i) => ({
-        id: -(i + 1),
-        title: d.title as string,
-        authors: d.author_name ?? [],
-        cover: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : undefined,
-        subjects: d.subject ?? [],
-        downloads: undefined,
-      }))
-  }, [])
+  const loadCatalog = useCallback(
+    async (
+      term: string,
+      opts?: {
+        page?: number
+        append?: boolean
+        preferredSource?: Exclude<CatalogSource, 'curated'>
+      },
+    ) => {
+      const requestId = ++requestIdRef.current
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
 
-  const fetchBooks = useCallback(async (url: string, append: boolean, term = '') => {
-    const requestId = ++requestIdRef.current
-    if (append) setLoadingMore(true)
-    else setLoading(true)
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (!response.ok) throw new Error(`Catalog request failed (${response.status})`)
-      const data = (await response.json()) as GutendexResponse
-      if (requestId !== requestIdRef.current) return
-      const mapped = data.results.map(toDownloadable)
-      setResults((prev) => {
-        if (!append) return mapped
-        const seen = new Set(prev.map((b) => b.id))
-        return [...prev, ...mapped.filter((b) => !seen.has(b.id))]
-      })
-      setNextUrl(data.next)
-      setError(null)
-      setUsingCurated(false)
-    } catch {
-      if (requestId !== requestIdRef.current) return
-      if (!append) {
-        try {
-          const olResults = await searchOpenLibrary(term)
-          if (olResults.length > 0 && requestId === requestIdRef.current) {
-            setResults(olResults)
-            setNextUrl(null)
-            setUsingCurated(false)
-            setError('Project Gutenberg catalog is unreachable right now — showing Open Library results instead.')
-            return
-          }
-          throw new Error('no results')
-        } catch {
-          if (requestId !== requestIdRef.current) return
-          setUsingCurated(true)
-          setResults(
-            CURATED.map((b) => ({ ...b, subjects: [], downloads: undefined, cover: undefined })),
-          )
-          setNextUrl(null)
-          setError('Could not reach the online catalogs. Showing a few classics you can still download.')
-        }
+      const append = opts?.append ?? false
+      const targetPage = opts?.page ?? 1
+
+      if (append) {
+        setLoadingMore(true)
       } else {
-        setError('Could not load more books. Please try again.')
+        setLoading(true)
+        setActiveQuery(term)
       }
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false)
-        setLoadingMore(false)
-      }
-    }
-  }, [searchOpenLibrary])
 
-  const search = useCallback(
-    (term: string, append = false) => {
-      const params = new URLSearchParams({ languages: 'en', page: '1' })
-      if (term.trim()) params.set('search', term.trim())
-      else params.set('sort', 'popular')
-      void fetchBooks(`https://gutendex.com/books/?${params.toString()}`, append, term)
+      try {
+        const data = await fetchDiscoverCatalog(term, {
+          page: targetPage,
+          preferredSource: opts?.preferredSource,
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted || requestId !== requestIdRef.current) return
+
+        setResults((prev) => {
+          if (!append) return data.books
+          const seen = new Set(prev.map((b) => b.id))
+          return [...prev, ...data.books.filter((b) => !seen.has(b.id))]
+        })
+        setPage(data.page)
+        setHasMore(data.hasMore)
+        setSource(data.source)
+        setNotice(data.notice ?? null)
+      } catch {
+        if (controller.signal.aborted || requestId !== requestIdRef.current) return
+        setNotice('Could not load more books. Please try again.')
+      } finally {
+        if (requestId === requestIdRef.current && mountedRef.current) {
+          setLoading(false)
+          setLoadingMore(false)
+        }
+      }
     },
-    [fetchBooks],
+    [],
   )
 
   useEffect(() => {
+    mountedRef.current = true
     const frame = requestAnimationFrame(() => {
-      search('')
+      void loadCatalog('')
     })
-    return () => cancelAnimationFrame(frame)
-  }, [search])
+    return () => {
+      mountedRef.current = false
+      cancelAnimationFrame(frame)
+      abortRef.current?.abort()
+    }
+  }, [loadCatalog])
 
   function handleSearchSubmit(event: FormEvent) {
     event.preventDefault()
-    search(query)
+    void loadCatalog(query)
   }
 
-  async function handleDownload(book: BookWithExtras, ext: 'epub' | 'pdf') {
+  async function handleDownload(book: DiscoverBook, ext: 'epub' | 'pdf') {
     const key = `${book.id}-${ext}`
     setDownloadingId(key)
     try {
@@ -186,7 +135,7 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
       await onImportBook(file, { openAfterImport: false })
     } catch {
       if (mountedRef.current) {
-        onNotify(`Download failed for "${book.title}". Please try again.`)
+        onNotify(`Download failed for "${book.title}". Try the other format or another edition.`)
       }
     } finally {
       if (mountedRef.current) setDownloadingId(null)
@@ -197,13 +146,17 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
     <div className="discover-page">
       <div className="discover-inner">
         <div className="discover-head">
-          <button type="button" className="lh-text-link" onClick={onBackToShelf}>
-            ← My Shelf
+          <button type="button" className="lh-text-link discover-back-btn" onClick={onBackToShelf}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <path d="M19 12H5" />
+              <path d="m12 19-7-7 7-7" />
+            </svg>
+            <span>My Shelf</span>
           </button>
           <h1>Discover books</h1>
           <p className="discover-sub">
-            Free classics from Project Gutenberg and Standard Ebooks — download one and it lands
-            straight on your shelf, cover and all.
+            Free public-domain classics from Open Library, Internet Archive, and Standard Ebooks:
+            download one and it lands straight on your shelf, cover and all.
           </p>
         </div>
 
@@ -228,7 +181,7 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
               className="discover-chip"
               onClick={() => {
                 setQuery(term)
-                search(term)
+                void loadCatalog(term)
               }}
             >
               {term}
@@ -236,14 +189,16 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
           ))}
         </div>
 
-        {error && (
+        {notice && (
           <div className="discover-error" role="alert">
-            <span>{error}</span>
-            {!usingCurated && (
-              <button type="button" className="lh-btn-ghost" onClick={() => search(query)}>
-                Retry
-              </button>
-            )}
+            <span>{notice}</span>
+            <button
+              type="button"
+              className="lh-btn-ghost"
+              onClick={() => void loadCatalog(activeQuery)}
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -262,21 +217,17 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
         ) : (
           <>
             <div className="discover-grid">
-              {results.map((book) => {
+              {results.map((book, idx) => {
                 const busyEpub = downloadingId === `${book.id}-epub`
                 const busyPdf = downloadingId === `${book.id}-pdf`
                 const busy = busyEpub || busyPdf
                 return (
                   <article key={book.id} className="discover-card">
-                    <div className="discover-cover">
-                      {book.cover ? (
-                        <img src={book.cover} alt="" loading="lazy" />
-                      ) : (
-                        <div className="discover-cover-generated">
-                          <span className="discover-cover-title">{book.title}</span>
-                          <span className="discover-cover-author">{book.authors[0] ? displayAuthor(book.authors[0]) : ''}</span>
-                        </div>
-                      )}
+                    <div className="discover-book-stage">
+                      <span className="discover-book-spine" aria-hidden="true" />
+                      <div className="discover-cover">
+                        <DiscoverCover key={book.cover ?? book.id} book={book} priority={idx < 2} />
+                      </div>
                     </div>
                     <div className="discover-card-body">
                       <h3 title={book.title}>{book.title}</h3>
@@ -290,11 +241,15 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
                           ))}
                         </p>
                       )}
-                      {typeof book.downloads === 'number' && book.downloads > 0 && (
+                      {typeof book.editions === 'number' && book.editions > 0 ? (
+                        <p className="discover-downloads">
+                          {book.editions.toLocaleString()} editions
+                        </p>
+                      ) : typeof book.downloads === 'number' && book.downloads > 0 ? (
                         <p className="discover-downloads">
                           {book.downloads.toLocaleString()} downloads
                         </p>
-                      )}
+                      ) : null}
                       <div className="discover-actions">
                         <button
                           type="button"
@@ -304,16 +259,14 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
                         >
                           {busyEpub ? 'Downloading…' : 'EPUB'}
                         </button>
-                        {book.pdfUrl && (
-                          <button
-                            type="button"
-                            className="lh-btn-ghost discover-download-btn"
-                            disabled={busy}
-                            onClick={() => void handleDownload(book, 'pdf')}
-                          >
-                            {busyPdf ? 'Downloading…' : 'PDF'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="lh-btn-ghost discover-download-btn"
+                          disabled={busy}
+                          onClick={() => void handleDownload(book, 'pdf')}
+                        >
+                          {busyPdf ? 'Downloading…' : 'PDF'}
+                        </button>
                       </div>
                     </div>
                   </article>
@@ -321,13 +274,19 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
               })}
             </div>
 
-            {nextUrl && (
+            {hasMore && (
               <div className="discover-more-row">
                 <button
                   type="button"
                   className="lh-btn-ghost"
                   disabled={loadingMore}
-                  onClick={() => void fetchBooks(nextUrl, true)}
+                  onClick={() =>
+                    void loadCatalog(activeQuery, {
+                      page: page + 1,
+                      append: true,
+                      preferredSource: source === 'curated' ? undefined : source,
+                    })
+                  }
                 >
                   {loadingMore ? 'Loading…' : 'Load more'}
                 </button>
@@ -338,9 +297,10 @@ export function DiscoverPage({ onImportBook, onBackToShelf, onNotify }: Discover
 
         <p className="discover-foot">
           Books are free, public-domain editions from{' '}
-          <a href="https://www.gutenberg.org" target="_blank" rel="noreferrer">Project Gutenberg</a>{' '}
-          and <a href="https://standardebooks.org" target="_blank" rel="noreferrer">Standard Ebooks</a>.
-          Downloads go straight into your local library — no account, nothing leaves this device
+          <a href="https://openlibrary.org" target="_blank" rel="noreferrer">Open Library</a>,{' '}
+          <a href="https://archive.org" target="_blank" rel="noreferrer">Internet Archive</a>, and{' '}
+          <a href="https://standardebooks.org" target="_blank" rel="noreferrer">Standard Ebooks</a>.
+          Downloads go straight into your local library: no account, and nothing leaves this device
           afterwards.
         </p>
       </div>

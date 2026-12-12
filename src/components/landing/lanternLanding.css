@@ -1,0 +1,704 @@
+/* Hallmark · v2.0.0 · genre: atmospheric · theme: custom (by request) · idea: "Obsidian & Silver Lantern: pure #000000 darkroom, alabaster #F5F4F0 typography, one oxblood #7A0E16 room, and pure white studio lantern light" · posture: Austere · axes: dark/display-serif/monochrome-white-light */
+/* Critique: Continuous 5-scene scroll choreography over an undistorted 3D WebGL stage; zero gold/amber, zero card grids, and strict token discipline. */
+
+.lantern-page {
+  --bg-black: #000000;
+  --ink-primary: #f5f4f0;
+  --ink-secondary: rgba(245, 244, 240, 0.74);
+  --ink-muted: rgba(245, 244, 240, 0.52);
+  --light-core: #ffffff;
+  --light-silver: #dce2e8;
+  --accent-oxblood: #7a0e16;
+  --accent-oxblood-bright: #b8232e;
+  --highlight-oxblood: rgba(122, 14, 22, 0.64);
+  --mist-soft: rgba(20, 24, 26, 0.72);
+  --mist-edge: rgba(20, 24, 26, 0.22);
+  --halo-core: rgba(255, 255, 255, 0.85);
+  --halo-mid: rgba(220, 226, 232, 0.36);
+  --halo-edge: rgba(220, 226, 232, 0.09);
+  --vignette-strong: rgba(0, 0, 0, 0.78);
+  --vignette-mid: rgba(0, 0, 0, 0.36);
+  --vignette-mobile-mid: rgba(0, 0, 0, 0.82);
+  --vignette-mobile-top: rgba(0, 0, 0, 0.14);
+  --hairline: rgba(245, 244, 240, 0.28);
+  --hairline-soft: rgba(245, 244, 240, 0.14);
+  --hairline-strong: rgba(255, 255, 255, 0.72);
+  --surface-popover: rgba(10, 11, 13, 0.94);
+  --surface-note: rgba(12, 13, 16, 0.72);
+  --highlight-fill: rgba(245, 244, 240, 0.16);
+  --btn-ghost-bg: rgba(0, 0, 0, 0.5);
+  --btn-hover-bg: #ffffff;
+  --mask-solid: #000000;
+  --transparent: transparent;
+
+  --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --font-reading: 'Newsreader Variable', 'Newsreader', Georgia, 'Times New Roman', serif;
+
+  position: relative;
+  min-height: 100svh;
+  background-color: var(--bg-black);
+  color: var(--ink-primary);
+  font-family: var(--font-reading);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.lantern-page *,
+.lantern-page *::before,
+.lantern-page *::after {
+  box-sizing: border-box;
+}
+
+/* Accessible skip link */
+.lantern-skip-link {
+  position: fixed;
+  top: -120px;
+  left: 1.5rem;
+  z-index: 60;
+  padding: 0.65rem 1.1rem;
+  background: var(--light-core);
+  color: var(--bg-black);
+  font-family: var(--font-reading);
+  font-size: 0.95rem;
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: 2px;
+  transition: top 0.16s ease;
+}
+
+.lantern-skip-link:focus-visible {
+  top: 1.25rem;
+  outline: 2px solid var(--light-core);
+  outline-offset: 3px;
+}
+
+/* Fixed 3D / fallback stage */
+.lantern-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--bg-black);
+  pointer-events: none;
+}
+
+.lantern-canvas-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Protects left text column only — fades cleanly during Scene 4 oxblood flood */
+.lantern-stage-vignette {
+  position: absolute;
+  inset: 0;
+  opacity: calc(1 - var(--oxblood-mix, 0));
+  background: linear-gradient(
+    to right,
+    var(--vignette-strong) 0%,
+    var(--vignette-mid) 34%,
+    var(--transparent) 54%
+  );
+  pointer-events: none;
+}
+
+/* CSS / reduced-motion fallback stage */
+.lantern-fallback-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg-black);
+  opacity: calc(0.08 + 0.92 * var(--lantern-ignition, 1));
+}
+
+.lantern-fallback-moss {
+  position: absolute;
+  inset: -10%;
+  background: radial-gradient(
+    circle at 72% 38%,
+    var(--mist-soft) 0%,
+    var(--mist-edge) 38%,
+    var(--transparent) 68%
+  );
+}
+
+.lantern-fallback-statue-box {
+  position: absolute;
+  right: 5vw;
+  bottom: 2vh;
+  height: 84svh;
+  aspect-ratio: 576 / 1024;
+  max-width: 50vw;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.lantern-fallback-glow {
+  position: absolute;
+  left: 75.8%;
+  top: 26.6%;
+  width: min(40vw, 460px);
+  height: min(40vw, 460px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    var(--halo-core) 0%,
+    var(--halo-mid) 22%,
+    var(--halo-edge) 48%,
+    var(--transparent) 74%
+  );
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.lantern-fallback-img {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: grayscale(1) contrast(1.04);
+  mask-image: linear-gradient(
+    to top,
+    var(--transparent) 0%,
+    var(--mask-solid) 6%,
+    var(--mask-solid) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to top,
+    var(--transparent) 0%,
+    var(--mask-solid) 6%,
+    var(--mask-solid) 100%
+  );
+}
+
+/* Header */
+.lantern-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(1.25rem, 3vw, 2.25rem) clamp(1.5rem, 5vw, 4.5rem);
+  pointer-events: none;
+}
+
+.lantern-wordmark {
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 1.8vw, 1.55rem);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--ink-primary);
+  opacity: calc(0.25 + 0.75 * var(--lantern-ignition, 0));
+  pointer-events: auto;
+}
+
+.lantern-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  pointer-events: auto;
+}
+
+.lantern-skip-intro,
+.lantern-header-link {
+  appearance: none;
+  background: var(--transparent);
+  border: none;
+  padding: 0.35rem 0.15rem;
+  font-family: var(--font-reading);
+  font-size: 0.95rem;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  border-bottom: 1px solid var(--transparent);
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.lantern-skip-intro:hover,
+.lantern-header-link:hover {
+  color: var(--light-core);
+  border-bottom-color: var(--hairline-strong);
+}
+
+.lantern-header-link {
+  opacity: calc(0.2 + 0.8 * var(--lantern-ignition, 0));
+}
+
+/* Main scroll narrative */
+.lantern-main {
+  position: relative;
+  z-index: 10;
+}
+
+.lantern-scene {
+  position: relative;
+  min-height: 100svh;
+  display: flex;
+  align-items: center;
+  padding: clamp(5.5rem, 10vh, 7.5rem) clamp(1.5rem, 5vw, 4.5rem) clamp(3rem, 7vh, 5rem);
+}
+
+.lantern-scene-1-inner,
+.lantern-scene-3-inner {
+  width: 100%;
+  max-width: 1380px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: center;
+  gap: clamp(2rem, 5vw, 4rem);
+}
+
+.lantern-copy-col {
+  position: relative;
+  z-index: 2;
+  max-width: 38rem;
+  min-width: 0;
+  opacity: clamp(0, calc((var(--lantern-ignition, 0) - 0.28) / 0.56), 1);
+  transform: translate3d(
+    0,
+    calc((1 - clamp(0, calc((var(--lantern-ignition, 0) - 0.28) / 0.56), 1)) * 14px),
+    0
+  );
+}
+
+.lantern-page.is-settled .lantern-copy-col,
+.lantern-page.is-reduced .lantern-copy-col {
+  opacity: 1;
+  transform: none;
+}
+
+.lantern-headline {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(2.85rem, 6.2vw, 5.75rem);
+  line-height: 1.01;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+  text-wrap: balance;
+}
+
+.lantern-section-title {
+  margin: 0 0 2rem;
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(2.25rem, 4.4vw, 4rem);
+  line-height: 1.06;
+  letter-spacing: -0.012em;
+  color: var(--ink-primary);
+  text-wrap: balance;
+}
+
+.lantern-subcopy {
+  margin: 1.5rem 0 0;
+  max-width: 30rem;
+  font-family: var(--font-reading);
+  font-size: clamp(1.06rem, 1.35vw, 1.24rem);
+  line-height: 1.62;
+  color: var(--ink-secondary);
+}
+
+.lantern-cta-row {
+  margin-top: 2.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.lantern-cta-centered {
+  justify-content: center;
+}
+
+.lantern-btn-primary {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.9rem 1.85rem;
+  background: var(--ink-primary);
+  color: var(--bg-black);
+  border: 1px solid var(--ink-primary);
+  border-radius: 2px;
+  font-family: var(--font-reading);
+  font-size: 1.05rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background-color 0.22s ease, transform 0.22s ease;
+}
+
+.lantern-btn-primary:hover {
+  background: var(--btn-hover-bg);
+  transform: translateY(-1px);
+}
+
+.lantern-btn-primary:active {
+  transform: translateY(0);
+}
+
+.lantern-btn-ghost {
+  appearance: none;
+  padding: 0.85rem 1.35rem;
+  background: var(--btn-ghost-bg);
+  color: var(--ink-primary);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  font-family: var(--font-reading);
+  font-size: 1rem;
+  cursor: pointer;
+  transition: border-color 0.22s ease, color 0.22s ease;
+}
+
+.lantern-btn-ghost:hover {
+  border-color: var(--hairline-strong);
+  color: var(--light-core);
+}
+
+/* Instant high-contrast keyboard focus */
+.lantern-page button:focus-visible,
+.lantern-page a:focus-visible {
+  outline: 2px solid var(--light-core);
+  outline-offset: 4px;
+}
+
+.lantern-statue-spacer {
+  min-height: 40vh;
+}
+
+/* Scene 2: Look it up */
+.lantern-scene-2 {
+  justify-content: center;
+}
+
+.lantern-scene-2-inner {
+  width: 100%;
+  max-width: 46rem;
+  margin: 0 auto;
+}
+
+.lantern-passage-shell {
+  position: relative;
+  padding: 2.25rem 0;
+  border-top: 1px solid var(--hairline-soft);
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.lantern-passage-text {
+  margin: 0;
+  font-family: var(--font-reading);
+  font-size: clamp(1.22rem, 1.9vw, 1.55rem);
+  line-height: 1.72;
+  color: var(--ink-primary);
+}
+
+.lantern-word-btn {
+  appearance: none;
+  display: inline;
+  padding: 0.05em 0.14em;
+  margin: 0 0.02em;
+  background: var(--transparent);
+  border: none;
+  border-bottom: 1px dashed var(--hairline-strong);
+  color: var(--light-core);
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-bottom-color 0.18s ease;
+}
+
+.lantern-word-btn:hover,
+.lantern-word-btn.is-active {
+  background: var(--highlight-fill);
+  border-bottom-style: solid;
+  border-bottom-color: var(--light-core);
+}
+
+.lantern-passage-hint {
+  margin: 1.35rem 0 0;
+  font-family: var(--font-reading);
+  font-size: 0.92rem;
+  color: var(--ink-muted);
+}
+
+.lantern-def-popover {
+  position: absolute;
+  z-index: 25;
+  width: min(21rem, 92vw);
+  padding: 1.15rem 1.25rem;
+  background: var(--surface-popover);
+  border: 1px solid var(--hairline);
+  border-radius: 2px;
+  color: var(--ink-primary);
+  box-shadow: 0 18px 44px var(--vignette-strong);
+}
+
+.lantern-def-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.55rem;
+}
+
+.lantern-def-word {
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 500;
+  color: var(--light-core);
+}
+
+.lantern-def-pos {
+  margin-left: 0.6rem;
+  font-size: 0.88rem;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
+.lantern-def-close {
+  appearance: none;
+  background: var(--transparent);
+  border: none;
+  color: var(--ink-secondary);
+  font-size: 1.3rem;
+  line-height: 1;
+  padding: 0.15rem 0.35rem;
+  cursor: pointer;
+}
+
+.lantern-def-close:hover {
+  color: var(--light-core);
+}
+
+.lantern-def-meaning {
+  margin: 0 0 0.55rem;
+  font-size: 0.98rem;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.lantern-def-context {
+  margin: 0;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--hairline-soft);
+  font-size: 0.9rem;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+}
+
+/* Scene 3: Keep it */
+.lantern-keep-col {
+  position: relative;
+  z-index: 2;
+  max-width: 36rem;
+  min-width: 0;
+}
+
+.lantern-keep-quote {
+  margin: 0;
+  font-family: var(--font-reading);
+  font-size: clamp(1.18rem, 1.75vw, 1.45rem);
+  line-height: 1.72;
+  color: var(--ink-secondary);
+}
+
+.lantern-scroll-highlight {
+  color: var(--light-core);
+  background-color: var(--transparent);
+  background-image: linear-gradient(to right, var(--highlight-oxblood), var(--highlight-oxblood));
+  background-repeat: no-repeat;
+  background-size: calc(var(--s3-highlight, 0) * 100%) 100%;
+  border-bottom: 1.5px solid var(--accent-oxblood-bright);
+  padding: 0.08em 0.16em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.lantern-attached-note {
+  margin-top: 1.75rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--hairline-soft);
+  border-left: 2px solid var(--accent-oxblood-bright);
+  background: var(--surface-note);
+  opacity: var(--s3-note, 0);
+  transform: translate3d(0, calc((1 - var(--s3-note, 0)) * 12px), 0);
+}
+
+.lantern-note-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.45rem;
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+}
+
+.lantern-note-body {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--ink-primary);
+}
+
+/* Scene 4: Yours (Oxblood #7A0E16 room) */
+.lantern-scene-4 {
+  justify-content: center;
+  text-align: center;
+}
+
+.lantern-page.is-fallback .lantern-scene-4 {
+  background-color: var(--accent-oxblood);
+}
+
+.lantern-scene-4-inner {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+
+.lantern-yours-headline {
+  margin: 0;
+  overflow-wrap: break-word;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(2.75rem, 6.4vw, 5.8rem);
+  line-height: 1.03;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+  text-wrap: balance;
+}
+
+.lantern-yours-subcopy {
+  margin: 1.65rem auto 0;
+  max-width: 34rem;
+  font-family: var(--font-reading);
+  font-size: clamp(1.12rem, 1.5vw, 1.38rem);
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+/* Scene 5: Begin */
+.lantern-scene-5 {
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  padding-bottom: 2.5rem;
+}
+
+.lantern-scene-5-inner {
+  margin: auto 0;
+  max-width: 32rem;
+}
+
+.lantern-begin-headline {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: clamp(2.5rem, 5vw, 4.4rem);
+  line-height: 1.05;
+  letter-spacing: -0.012em;
+  color: var(--ink-primary);
+  text-wrap: balance;
+}
+
+.lantern-footer {
+  width: 100%;
+  max-width: 1380px;
+  margin: 0 auto;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--hairline-soft);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+}
+
+/* Mobile: statue above text */
+@media (max-width: 768px) {
+  .lantern-stage-vignette {
+    background: linear-gradient(
+      to top,
+      var(--bg-black) 0%,
+      var(--vignette-mobile-mid) 40%,
+      var(--vignette-mobile-top) 74%,
+      var(--transparent) 100%
+    );
+  }
+
+  .lantern-fallback-statue-box {
+    right: auto;
+    left: 50%;
+    top: 9svh;
+    bottom: auto;
+    height: 46svh;
+    max-width: 82vw;
+    transform: translateX(-50%);
+  }
+
+  .lantern-scene {
+    align-items: flex-end;
+    padding-top: 4.5rem;
+    padding-bottom: 2.75rem;
+  }
+
+  .lantern-scene-2,
+  .lantern-scene-4 {
+    align-items: center;
+  }
+
+  .lantern-scene-5 {
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  .lantern-scene-1-inner,
+  .lantern-scene-3-inner {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+
+  .lantern-statue-spacer {
+    order: -1;
+    min-height: 44svh;
+  }
+
+  .lantern-copy-col,
+  .lantern-keep-col {
+    max-width: 100%;
+  }
+
+  .lantern-headline {
+    font-size: clamp(2.35rem, 10.5vw, 3.3rem);
+  }
+
+  .lantern-def-popover {
+    position: relative;
+    width: 100%;
+    margin-top: 1.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lantern-copy-col,
+  .lantern-attached-note,
+  .lantern-btn-primary,
+  .lantern-btn-ghost,
+  .lantern-skip-intro,
+  .lantern-header-link,
+  .lantern-word-btn {
+    transition: none;
+  }
+}

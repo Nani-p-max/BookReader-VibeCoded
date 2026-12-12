@@ -3,24 +3,36 @@
  * straight onto the shelf.
  *
  * Sources, in order:
- *  1. Project Gutenberg file (direct fetch will usually be CORS-blocked,
- *     but works wherever the mirror allows it)
- *  2. Standard Ebooks (their download endpoints send
- *     `Access-Control-Allow-Origin: *`, so they work from the browser;
- *     the slug is guessed from the Gutendex title/author)
- *  3. Public CORS proxies as a last resort
+ *  1. Direct EPUB/PDF URL if already provided on the book record
+ *  2. Standard Ebooks (direct CORS-enabled EPUBs for classic literature)
+ *  3. Internet Archive CORS downloads (`cors.archive.org`) via the book's
+ *     known `iaIds` or an Archive.org metadata search fallback
  *
- * Every candidate response is validated by magic bytes (PK for EPUB,
- * %PDF for PDF) before being accepted.
+ * Every candidate response is validated by minimum size and magic bytes
+ * (`PK` for EPUB, `%PDF` for PDF) before being accepted.
  */
 
 export interface DownloadableBook {
-  id: number
+  id: string | number
   title: string
   authors: string[]
+  iaIds?: string[]
   epubUrl?: string
   pdfUrl?: string
 }
+
+export interface ArchiveFileEntry {
+  name: string
+  format?: string
+  size?: string | number
+  private?: string | boolean
+}
+
+const MIN_BOOK_BYTES = 10_000
+const MAX_ARCHIVE_BYTES = 100_000_000
+const COMPACT_EPUB_BYTES = 15_000_000
+const PREFERRED_PDF_BYTES = 45_000_000
+const SOLR_SPECIAL_CHARS = /[+\-&|!(){}[\]^"~*?:\\/]/g
 
 export function slugify(text: string): string {
   return text
@@ -32,13 +44,21 @@ export function slugify(text: string): string {
     .replace(/^-+|-+$/g, '')
 }
 
-/** "Austen, Jane" -> "jane-austen"; "Jane Austen" -> "jane-austen" */
+function stripAuthorDates(name: string): string {
+  return name
+    .replace(/\s*\(\d{4}\s*-\s*(?:\d{4})?\)\s*$/g, '')
+    .replace(/,\s*\d{4}\s*-\s*(?:\d{4})?\s*$/g, '')
+    .trim()
+}
+
+/** "Austen, Jane" / "Austen, Jane, 1775-1817" -> "jane-austen"; "Jane Austen" -> "jane-austen" */
 export function authorSlug(name: string): string {
-  if (name.includes(',')) {
-    const [last, rest] = name.split(',').map((s) => s.trim())
+  const clean = stripAuthorDates(name)
+  if (clean.includes(',')) {
+    const [last, rest] = clean.split(',').map((s) => s.trim())
     return slugify(`${rest} ${last}`)
   }
-  return slugify(name)
+  return slugify(clean)
 }
 
 /** Strips subtitle for slug purposes: "Pride and Prejudice: A Novel" -> "pride-and-prejudice" */
@@ -48,22 +68,27 @@ export function titleSlug(title: string): string {
 
 /** "Mary Wollstonecraft Shelley" -> also "mary-shelley" */
 export function authorSlugVariants(name: string): string[] {
-  const full = authorSlug(name)
-  const parts = name.includes(',')
-    ? [...(name.split(',')[1]?.trim().split(/\s+/) ?? []), name.split(',')[0]?.trim() ?? '']
-    : name.trim().split(/\s+/)
+  const clean = stripAuthorDates(name)
+  const full = authorSlug(clean)
+  const parts = clean.includes(',')
+    ? [...(clean.split(',')[1]?.trim().split(/\s+/) ?? []), clean.split(',')[0]?.trim() ?? '']
+    : clean.trim().split(/\s+/)
   const first = parts[0] ?? ''
   const last = parts[parts.length - 1] ?? ''
   const short = slugify(`${first} ${last}`)
   return [...new Set([full, short].filter(Boolean))]
 }
 
-/** Title slug guesses: full title, pre-subtitle, and first two words. */
+/** Title slug guesses: pre-semicolon, pre-colon, and first two words. */
 export function titleSlugVariants(title: string): string[] {
-  const beforeColon = title.split(':')[0] ?? title
   const beforeSemicolon = title.split(';')[0] ?? title
+  const beforeColon = title.split(':')[0] ?? title
   const firstTwo = beforeColon.trim().split(/\s+/).slice(0, 2).join(' ')
-  return [...new Set([slugify(beforeColon), slugify(beforeSemicolon), slugify(firstTwo)].filter((s) => s.length > 1))]
+  return [
+    ...new Set(
+      [slugify(beforeSemicolon), slugify(beforeColon), slugify(firstTwo)].filter((s) => s.length > 1),
+    ),
+  ]
 }
 
 function standardEbooksUrls(book: DownloadableBook): string[] {
@@ -78,16 +103,105 @@ function standardEbooksUrls(book: DownloadableBook): string[] {
   return [...new Set(urls)]
 }
 
-function proxyUrls(targetUrl: string): string[] {
-  const encoded = encodeURIComponent(targetUrl)
-  return [
-    // corsfix is first: verified fast and reliable from the browser for
-    // Gutenberg files (the others are slower fallbacks).
-    `https://proxy.corsfix.com/?${targetUrl}`,
-    `https://api.allorigins.win/raw?url=${encoded}`,
-    `https://api.codetabs.com/v1/proxy?quest=${targetUrl}`,
-    `https://corsproxy.io/?url=${encoded}`,
-  ]
+/**
+ * Ranks Internet Archive identifiers by likelihood of offering clean,
+ * unrestricted, compact public-domain EPUB/PDF files, dropping audiobooks
+ * and lending-only entries.
+ */
+export function rankIaIdentifiers(iaIds: string[]): string[] {
+  const seen = new Set<string>()
+  const tier0: string[] = []
+  const tier1: string[] = []
+  const tier2: string[] = []
+
+  for (const raw of iaIds) {
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+
+    if (/_librivox$/i.test(id) || /audiobook/i.test(id) || /^bwb_/i.test(id) || /inlibrary/i.test(id)) {
+      continue
+    }
+
+    if (/gut$/i.test(id) || /gutenberg/i.test(id) || /standardebooks/i.test(id)) {
+      tier0.push(id)
+    } else if (!/^isbn_/i.test(id) && !id.includes('0000')) {
+      tier1.push(id)
+    } else {
+      tier2.push(id)
+    }
+  }
+
+  return [...tier0, ...tier1, ...tier2]
+}
+
+function parseFileSize(size: string | number | undefined): number {
+  if (size === undefined || size === '') return Number.NaN
+  return Number(size)
+}
+
+/** Selects the best public, unencrypted EPUB or PDF file from an Archive.org item's file list. */
+export function pickBestArchiveFile(
+  files: ArchiveFileEntry[],
+  ext: 'epub' | 'pdf',
+): ArchiveFileEntry | null {
+  const suffix = `.${ext}`
+  const candidates = files.filter((file) => {
+    if (!file.name) return false
+    if (file.private === true || file.private === 'true') return false
+    if (/_encrypted\.(epub|pdf)$/i.test(file.name)) return false
+    if (!file.name.toLowerCase().endsWith(suffix)) return false
+    const size = parseFileSize(file.size)
+    if (Number.isFinite(size) && (size < MIN_BOOK_BYTES || size > MAX_ARCHIVE_BYTES)) return false
+    return true
+  })
+
+  if (candidates.length === 0) return null
+
+  const sorted = [...candidates].sort((a, b) => {
+    const sizeA = parseFileSize(a.size)
+    const sizeB = parseFileSize(b.size)
+    const normSizeA = Number.isFinite(sizeA) ? sizeA : Number.POSITIVE_INFINITY
+    const normSizeB = Number.isFinite(sizeB) ? sizeB : Number.POSITIVE_INFINITY
+
+    if (ext === 'epub') {
+      const compactA = Number.isFinite(sizeA) && sizeA <= COMPACT_EPUB_BYTES ? 0 : 1
+      const compactB = Number.isFinite(sizeB) && sizeB <= COMPACT_EPUB_BYTES ? 0 : 1
+      if (compactA !== compactB) return compactA - compactB
+
+      const pgA = /(?:^|\/)pg\d+\.epub$/i.test(a.name) ? 0 : 1
+      const pgB = /(?:^|\/)pg\d+\.epub$/i.test(b.name) ? 0 : 1
+      if (pgA !== pgB) return pgA - pgB
+
+      return normSizeA - normSizeB
+    }
+
+    const prefA =
+      a.format === 'Text PDF' &&
+      !/_(?:bw|text)\.pdf$/i.test(a.name) &&
+      (!Number.isFinite(sizeA) || sizeA <= PREFERRED_PDF_BYTES)
+        ? 0
+        : 1
+    const prefB =
+      b.format === 'Text PDF' &&
+      !/_(?:bw|text)\.pdf$/i.test(b.name) &&
+      (!Number.isFinite(sizeB) || sizeB <= PREFERRED_PDF_BYTES)
+        ? 0
+        : 1
+    if (prefA !== prefB) return prefA - prefB
+
+    return normSizeA - normSizeB
+  })
+
+  return sorted[0] ?? null
+}
+
+export function buildArchiveCorsUrl(iaId: string, fileName: string): string {
+  const encodedPath = fileName
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return `https://cors.archive.org/cors/${encodeURIComponent(iaId)}/${encodedPath}`
 }
 
 async function blobMagic(blob: Blob): Promise<string> {
@@ -96,88 +210,158 @@ async function blobMagic(blob: Blob): Promise<string> {
 }
 
 function isValidBookBlob(blob: Blob, ext: 'epub' | 'pdf', magic: string): boolean {
-  if (blob.size < 10_000) return false
+  if (blob.size < MIN_BOOK_BYTES) return false
   return ext === 'epub' ? magic.startsWith('PK') : magic.startsWith('%PDF')
 }
 
-/** Resolves a Gutenberg ID/format URL for books that only have title/author (e.g. Open Library results). */
-async function resolveGutenbergSource(
+async function fetchAndValidateBook(
+  url: string,
+  ext: 'epub' | 'pdf',
+  timeoutMs = 30_000,
+): Promise<Blob | null> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+    if (!response.ok) return null
+    let blob = await response.blob()
+    let magic = await blobMagic(blob)
+
+    // Standard Ebooks serves an HTML interstitial first; the real file is
+    // behind a meta-refresh to a download-token URL. Follow it manually
+    // (fetch does not honor meta refreshes).
+    if (!isValidBookBlob(blob, ext, magic) && url.includes('standardebooks.org')) {
+      const html = await blob.text()
+      const match = html.match(/(?:url=|href=")([^"']*download-token=[^"']*)/)
+      if (!match?.[1]) return null
+      const tokenUrl = new URL(match[1], url).toString()
+      const tokenResponse = await fetch(tokenUrl, { signal: AbortSignal.timeout(timeoutMs) })
+      if (!tokenResponse.ok) return null
+      blob = await tokenResponse.blob()
+      magic = await blobMagic(blob)
+    }
+
+    return isValidBookBlob(blob, ext, magic) ? blob : null
+  } catch {
+    return null
+  }
+}
+
+async function resolveArchiveFileUrl(iaId: string, ext: 'epub' | 'pdf'): Promise<string | null> {
+  try {
+    const response = await fetch(`https://archive.org/metadata/${encodeURIComponent(iaId)}`, {
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as {
+      metadata?: { 'access-restricted-item'?: string | boolean }
+      files?: ArchiveFileEntry[]
+    }
+    if (
+      data.metadata?.['access-restricted-item'] === 'true' ||
+      data.metadata?.['access-restricted-item'] === true
+    ) {
+      return null
+    }
+    const picked = pickBestArchiveFile(data.files ?? [], ext)
+    return picked ? buildArchiveCorsUrl(iaId, picked.name) : null
+  } catch {
+    return null
+  }
+}
+
+function extractAuthorSurname(author: string): string {
+  const clean = stripAuthorDates(author)
+  if (!clean) return ''
+  const raw = clean.includes(',')
+    ? (clean.split(',')[0]?.trim() ?? '')
+    : (clean.trim().split(/\s+/).at(-1) ?? '')
+  return raw.replace(SOLR_SPECIAL_CHARS, ' ').replace(/\s+/g, ' ').trim()
+}
+
+async function searchArchiveIdentifiersForBook(
   book: DownloadableBook,
   ext: 'epub' | 'pdf',
-): Promise<{ id: number; url?: string }> {
-  if (book.id > 0) return { id: book.id, url: ext === 'epub' ? book.epubUrl : book.pdfUrl }
+): Promise<string[]> {
+  const baseTitle = (book.title.split(/[:;[]/)[0] ?? book.title)
+    .replace(SOLR_SPECIAL_CHARS, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!baseTitle) return []
+
+  const surname = book.authors[0] ? extractAuthorSurname(book.authors[0]) : ''
+  const authorClause = surname ? ` AND creator:(${surname})` : ''
+  const formatClause =
+    ext === 'epub' ? 'format:EPUB' : '(format:"Text PDF" OR format:"Additional Text PDF")'
+  const query = `title:(${baseTitle})${authorClause} AND mediatype:texts AND ${formatClause} AND NOT access-restricted-item:true`
+
+  const params = new URLSearchParams({
+    q: query,
+    'fl[]': 'identifier',
+    'sort[]': 'downloads desc',
+    rows: '6',
+    output: 'json',
+  })
+
   try {
-    const response = await fetch(
-      `https://gutendex.com/books/?search=${encodeURIComponent(book.title)}`,
-      { signal: AbortSignal.timeout(25_000) },
-    )
-    if (!response.ok) throw new Error('gutendex search failed')
+    const response = await fetch(`https://archive.org/advancedsearch.php?${params.toString()}`, {
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) return []
     const data = (await response.json()) as {
-      results?: { id: number; formats: Record<string, string> }[]
+      response?: { docs?: { identifier?: string }[] }
     }
-    const match = (data.results ?? []).find((b) =>
-      Object.keys(b.formats).some((k) => (ext === 'epub' ? k.startsWith('text/epub') : k.startsWith('application/pdf'))),
-    ) ?? data.results?.[0]
-    if (!match) return { id: 0 }
-    const key = Object.keys(match.formats).find((k) =>
-      ext === 'epub' ? k.startsWith('text/epub') : k.startsWith('application/pdf'),
-    )
-    return { id: match.id, url: key ? match.formats[key] : undefined }
+    const ids = (data.response?.docs ?? [])
+      .map((d) => d.identifier)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return rankIaIdentifiers(ids)
   } catch {
-    return { id: 0 }
+    return []
   }
+}
+
+function buildDownloadFile(blob: Blob, book: DownloadableBook, ext: 'epub' | 'pdf'): File {
+  const mime = ext === 'epub' ? 'application/epub+zip' : 'application/pdf'
+  const baseName = titleSlug(book.title) || slugify(String(book.id)) || 'book'
+  return new File([blob], `${baseName}.${ext}`, { type: mime })
 }
 
 export async function downloadBookFile(
   book: DownloadableBook,
   ext: 'epub' | 'pdf',
 ): Promise<File> {
-  const resolved = await resolveGutenbergSource(book, ext)
-  const gutenbergUrl =
-    ext === 'epub'
-      ? // Prefer the compact no-images EPUB over any images variant.
-        (resolved.id > 0
-          ? `https://www.gutenberg.org/cache/epub/${resolved.id}/pg${resolved.id}.epub`
-          : (resolved.url ?? null))
-      : (resolved.url ?? (resolved.id > 0 ? `https://www.gutenberg.org/cache/epub/${resolved.id}/pg${resolved.id}.pdf` : null))
-
-  const candidates: string[] = []
-  if (gutenbergUrl) {
-    // Fastest reliable path first (corsfix proxy), then the direct URL
-    // (usually CORS-blocked in browsers), then Standard Ebooks, then the
-    // remaining proxies.
-    candidates.push(`https://proxy.corsfix.com/?${gutenbergUrl}`, gutenbergUrl)
+  const directUrl = ext === 'epub' ? book.epubUrl : book.pdfUrl
+  if (directUrl) {
+    const blob = await fetchAndValidateBook(directUrl, ext)
+    if (blob) return buildDownloadFile(blob, book, ext)
   }
-  if (ext === 'epub') candidates.push(...standardEbooksUrls(book))
-  if (gutenbergUrl) candidates.push(...proxyUrls(gutenbergUrl).slice(1))
 
-  for (const url of candidates) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (!response.ok) continue
-      let blob = await response.blob()
-      let magic = await blobMagic(blob)
-
-      // Standard Ebooks serves an HTML interstitial first; the real file is
-      // behind a meta-refresh to a download-token URL. Follow it manually
-      // (fetch does not honor meta refreshes).
-      if (!isValidBookBlob(blob, ext, magic) && url.includes('standardebooks.org')) {
-        const html = await blob.text()
-        const match = html.match(/(?:url=|href=")([^"']*download-token=[^"']*)/)
-        if (!match?.[1]) continue
-        const tokenUrl = new URL(match[1], url).toString()
-        const tokenResponse = await fetch(tokenUrl, { signal: AbortSignal.timeout(30_000) })
-        if (!tokenResponse.ok) continue
-        blob = await tokenResponse.blob()
-        magic = await blobMagic(blob)
-      }
-
-      if (!isValidBookBlob(blob, ext, magic)) continue
-      const mime = ext === 'epub' ? 'application/epub+zip' : 'application/pdf'
-      return new File([blob], `${titleSlug(book.title) || book.id}.${ext}`, { type: mime })
-    } catch {
-      // Try the next source.
+  if (ext === 'epub') {
+    for (const url of standardEbooksUrls(book).slice(0, 4)) {
+      const blob = await fetchAndValidateBook(url, ext, 8_000)
+      if (blob) return buildDownloadFile(blob, book, ext)
     }
   }
+
+  const checkedIa = new Set<string>()
+  const knownIa = rankIaIdentifiers(book.iaIds ?? []).slice(0, 6)
+  for (const iaId of knownIa) {
+    checkedIa.add(iaId)
+    const fileUrl = await resolveArchiveFileUrl(iaId, ext)
+    if (!fileUrl) continue
+    const blob = await fetchAndValidateBook(fileUrl, ext)
+    if (blob) return buildDownloadFile(blob, book, ext)
+  }
+
+  const searchedIa = await searchArchiveIdentifiersForBook(book, ext)
+  let remaining = 5
+  for (const iaId of searchedIa) {
+    if (checkedIa.has(iaId)) continue
+    checkedIa.add(iaId)
+    if (remaining-- <= 0) break
+    const fileUrl = await resolveArchiveFileUrl(iaId, ext)
+    if (!fileUrl) continue
+    const blob = await fetchAndValidateBook(fileUrl, ext)
+    if (blob) return buildDownloadFile(blob, book, ext)
+  }
+
   throw new Error('All download sources failed for this book.')
 }
