@@ -231,3 +231,63 @@ export function computeSceneState(scrollProgress: number): SceneState {
     noteReveal,
   }
 }
+
+/**
+ * Computes responsive horizontal positions and scale for Diogenes and Socrates.
+ * On phones (`isCompact`), Scene 1 & 3 center the active statue above the copy,
+ * while Scene 5 separates Diogenes (left) and Socrates (right) with zero overlap.
+ */
+export function getSceneStatuePositions(
+  state: SceneState,
+  isCompact: boolean,
+): { diogenesX: number; socratesX: number; finaleScale: number } {
+  if (!isCompact) {
+    return {
+      diogenesX: state.diogenesX,
+      socratesX: state.socratesX,
+      finaleScale: 1,
+    }
+  }
+
+  return {
+    diogenesX: state.finaleMix === 0 ? 0 : -0.68 * state.finaleMix,
+    socratesX: state.finaleMix === 0 ? 0 : 0.72 * state.finaleMix,
+    finaleScale: 1 - 0.16 * state.finaleMix,
+  }
+}
+
+/** Maximum statue mesh sway in radians (applied to meshes, never the camera). */
+export const MAX_STATUE_SWAY_RAD = (7 * Math.PI) / 180
+
+function finiteOr0(v: number): number {
+  return Number.isFinite(v) ? v : 0
+}
+
+function clampAbs(v: number, limit: number): number {
+  return Math.min(limit, Math.max(-limit, v))
+}
+
+/** Gentle statue yaw/pitch toward the pointer plus a slow idle sway. */
+export function computeStatueSway(
+  nx: number,
+  ny: number,
+  timeSec: number,
+): { yaw: number; pitch: number } {
+  const x = finiteOr0(nx)
+  const y = finiteOr0(ny)
+  const t = finiteOr0(timeSec)
+  return {
+    yaw: clampAbs(x * 0.11 + Math.sin(t * 0.31) * 0.012, MAX_STATUE_SWAY_RAD),
+    pitch: clampAbs(-y * 0.035, MAX_STATUE_SWAY_RAD * 0.5),
+  }
+}
+
+/** Exponential approach of the lantern-raise boost toward a 0/1 target. */
+export function approachBoost(current: number, target: number, dt: number): number {
+  const c = Math.min(1, Math.max(0, finiteOr0(current)))
+  if (!Number.isFinite(dt) || dt <= 0) return c
+  const goal = Math.min(1, Math.max(0, finiteOr0(target)))
+  const rate = goal > c ? 4.5 : 2.2
+  const next = c + (goal - c) * (1 - Math.exp(-dt * rate))
+  return Math.min(1, Math.max(0, next))
+}

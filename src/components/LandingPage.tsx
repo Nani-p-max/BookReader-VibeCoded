@@ -6,8 +6,6 @@ import '@fontsource-variable/newsreader'
 import './landing/lanternLanding.css'
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import type { Book } from '../types'
 import {
   computeOpeningProgress,
@@ -15,15 +13,17 @@ import {
   detectWebGLSupport,
   OPENING_DURATION_MS,
 } from './landing/lanternMath'
-import { LanternFallbackStage } from './landing/LanternFallbackStage'
+import {
+  FallbackDualFigures,
+  FallbackSocratesFigure,
+  LanternFallbackStage,
+} from './landing/LanternFallbackStage'
 import {
   findPassageDefinition,
   SCENE2_TOKENS,
   SCENE3_PASSAGE,
   type WordDefinition,
 } from './landing/samplePassage'
-
-gsap.registerPlugin(ScrollTrigger)
 
 const LanternScene3D = lazy(() => import('./landing/LanternScene3D'))
 
@@ -51,6 +51,13 @@ function getCompactViewport(): boolean {
   return window.matchMedia('(max-width: 768px)').matches
 }
 
+function getCoarsePointer(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(pointer: coarse)').matches
+}
+
 export function LandingPage({
   bookCount,
   hasActiveBook,
@@ -62,9 +69,11 @@ export function LandingPage({
   const mainRef = useRef<HTMLElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const passageBoxRef = useRef<HTMLDivElement>(null)
+  const lastWordTriggerRef = useRef<HTMLElement | null>(null)
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => getReducedMotion())
   const [isCompact, setIsCompact] = useState<boolean>(() => getCompactViewport())
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() => getCoarsePointer())
   const [webglReady, setWebglReady] = useState<boolean>(() => detectWebGLSupport())
   const [introDone, setIntroDone] = useState<boolean>(() => getReducedMotion())
   const [isInView, setIsInView] = useState<boolean>(true)
@@ -91,12 +100,13 @@ export function LandingPage({
     setIntroDone(true)
   }, [])
 
-  // Subscribe to prefers-reduced-motion and viewport breakpoint changes.
+  // Subscribe to prefers-reduced-motion, viewport breakpoint, and coarse pointer changes.
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
 
     const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)')
     const compactMq = window.matchMedia('(max-width: 768px)')
+    const coarseMq = window.matchMedia('(pointer: coarse)')
 
     const onMotionChange = () => {
       const reduced = motionMq.matches
@@ -104,21 +114,24 @@ export function LandingPage({
       if (reduced) skipIntro()
     }
     const onCompactChange = () => setIsCompact(compactMq.matches)
+    const onCoarseChange = () => setIsCoarsePointer(coarseMq.matches)
 
     motionMq.addEventListener('change', onMotionChange)
     compactMq.addEventListener('change', onCompactChange)
+    coarseMq.addEventListener('change', onCoarseChange)
     return () => {
       motionMq.removeEventListener('change', onMotionChange)
       compactMq.removeEventListener('change', onCompactChange)
+      coarseMq.removeEventListener('change', onCoarseChange)
     }
   }, [skipIntro])
 
-  // Pause 3D rendering when tab is hidden or stage is off-screen.
+  // Pause 3D rendering when tab is hidden or landing main container is off-screen.
   useEffect(() => {
     const onVisibility = () => setIsTabVisible(document.visibilityState === 'visible')
     document.addEventListener('visibilitychange', onVisibility)
 
-    const node = stageRef.current
+    const node = mainRef.current ?? stageRef.current
     let observer: IntersectionObserver | null = null
     if (node && typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver(
@@ -167,7 +180,7 @@ export function LandingPage({
     return () => window.cancelAnimationFrame(rafId)
   }, [reducedMotion, introDone])
 
-  // Continuous GSAP ScrollTrigger driving Scenes 1 -> 5 without scroll hijacking.
+  // Continuous GSAP ScrollTrigger (lazy-loaded) driving Scenes 1 -> 5 without scroll hijacking.
   useEffect(() => {
     const mainEl = mainRef.current
     const pageEl = pageRef.current
@@ -180,41 +193,65 @@ export function LandingPage({
       return
     }
 
-    const ctx = gsap.context(() => {
-      ScrollTrigger.create({
-        trigger: mainEl,
-        start: 'top top',
-        end: 'bottom bottom',
-        scrub: 0.55,
-        onUpdate: (self) => {
-          const p = self.progress * 4
-          scrollProgressRef.current = p
-          const s = computeSceneState(p)
-          pageEl.style.setProperty('--s3-highlight', s.highlightSweep.toFixed(4))
-          pageEl.style.setProperty('--s3-note', s.noteReveal.toFixed(4))
-          pageEl.style.setProperty('--oxblood-mix', s.oxbloodMix.toFixed(4))
-          if (p > 0.08 && !introDone) {
-            skipIntro()
-          }
-        },
-      })
-    }, pageRef)
+    let cancelled = false
+    let cleanup: (() => void) | undefined
 
-    return () => ctx.revert()
+    ;(async () => {
+      const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
+        import('gsap'),
+        import('gsap/ScrollTrigger'),
+      ])
+      if (cancelled) return
+      gsap.registerPlugin(ScrollTrigger)
+
+      const ctx = gsap.context(() => {
+        ScrollTrigger.create({
+          trigger: mainEl,
+          start: 'top top',
+          end: 'bottom bottom',
+          scrub: 0.55,
+          onUpdate: (self) => {
+            const p = self.progress * 4
+            scrollProgressRef.current = p
+            const s = computeSceneState(p)
+            pageEl.style.setProperty('--s3-highlight', s.highlightSweep.toFixed(4))
+            pageEl.style.setProperty('--s3-note', s.noteReveal.toFixed(4))
+            pageEl.style.setProperty('--oxblood-mix', s.oxbloodMix.toFixed(4))
+            if (p > 0.08 && !introDone) {
+              skipIntro()
+            }
+          },
+        })
+      }, pageRef)
+
+      cleanup = () => ctx.revert()
+    })()
+
+    return () => {
+      cancelled = true
+      cleanup?.()
+    }
   }, [introDone, reducedMotion, skipIntro])
+
+  const closeWordDefinition = useCallback((restoreFocus: boolean) => {
+    setActiveDef(null)
+    if (restoreFocus && lastWordTriggerRef.current) {
+      lastWordTriggerRef.current.focus({ preventScroll: true })
+    }
+  }, [])
 
   // Escape or outside click dismisses the Scene 2 definition popover.
   useEffect(() => {
     if (!activeDef) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveDef(null)
+      if (e.key === 'Escape') closeWordDefinition(true)
     }
     const onDocClick = (e: MouseEvent) => {
       if (
         passageBoxRef.current &&
         !passageBoxRef.current.contains(e.target as Node)
       ) {
-        setActiveDef(null)
+        closeWordDefinition(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -223,7 +260,7 @@ export function LandingPage({
       window.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onDocClick)
     }
-  }, [activeDef])
+  }, [activeDef, closeWordDefinition])
 
   // Pointer tracking for subtle <= 6deg spherical camera orbit.
   const handlePointerMove = useCallback(
@@ -253,6 +290,7 @@ export function LandingPage({
         Math.max(0, wordRect.left - boxRect.left),
         Math.max(0, boxRect.width - 310),
       )
+      lastWordTriggerRef.current = el
       setActiveDef({ def, anchorTop: relativeTop, anchorLeft: relativeLeft })
     },
     [],
@@ -286,9 +324,9 @@ export function LandingPage({
         Skip to content
       </a>
 
-      {/* Fixed 3D / Fallback Cinema Stage */}
-      <div ref={stageRef} className="lantern-stage" aria-hidden="true">
-        {useWebGL ? (
+      {/* Fixed 3D Cinema Stage (only mounted when WebGL & motion are enabled) */}
+      {useWebGL && (
+        <div ref={stageRef} className="lantern-stage" aria-hidden="true">
           <Suspense fallback={<LanternFallbackStage reducedMotion={false} />}>
             <LanternScene3D
               ignitionRef={ignitionRef}
@@ -299,11 +337,9 @@ export function LandingPage({
               onWebGLFailure={handleWebGLFailure}
             />
           </Suspense>
-        ) : (
-          <LanternFallbackStage reducedMotion={reducedMotion} />
-        )}
-        <div className="lantern-stage-vignette" />
-      </div>
+          <div className="lantern-stage-vignette" />
+        </div>
+      )}
 
       {/* Minimal top chrome */}
       <header className="lantern-header">
@@ -340,6 +376,7 @@ export function LandingPage({
           className="lantern-scene lantern-scene-1"
           aria-labelledby="scene-1-heading"
         >
+          {!useWebGL && <LanternFallbackStage reducedMotion={reducedMotion} />}
           <div className="lantern-scene-1-inner">
             <div className="lantern-copy-col">
               <h1 id="scene-1-heading" className="lantern-headline">
@@ -414,6 +451,7 @@ export function LandingPage({
                         if (
                           e.detail === 0 ||
                           isCompact ||
+                          isCoarsePointer ||
                           activeDef !== null
                         ) {
                           openWordDefinition(token.key, e.currentTarget)
@@ -455,7 +493,7 @@ export function LandingPage({
                       aria-label="Close definition"
                       onClick={(e) => {
                         e.stopPropagation()
-                        setActiveDef(null)
+                        closeWordDefinition(true)
                       }}
                     >
                       ×
@@ -498,7 +536,9 @@ export function LandingPage({
               </aside>
             </div>
 
-            <div className="lantern-statue-spacer" aria-hidden="true" />
+            <div className="lantern-statue-spacer" aria-hidden="true">
+              {!useWebGL && <FallbackSocratesFigure />}
+            </div>
           </div>
         </section>
 
@@ -524,6 +564,7 @@ export function LandingPage({
           className="lantern-scene lantern-scene-5"
           aria-labelledby="scene-5-heading"
         >
+          {!useWebGL && <FallbackDualFigures />}
           <div className="lantern-scene-5-inner">
             <h2 id="scene-5-heading" className="lantern-begin-headline">
               Open a book and begin.

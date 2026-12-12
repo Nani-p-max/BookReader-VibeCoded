@@ -6,6 +6,7 @@ import {
   computeSceneState,
   detectWebGLSupport,
   DIOGENES_LANTERN_UV,
+  getSceneStatuePositions,
   MAX_CAMERA_ANGLE_RAD,
   OPENING_DURATION_MS,
   pointerToCameraAngles,
@@ -102,5 +103,19 @@ describe('lanternMath', () => {
 
     expect(computeSceneState(-1).progress).toBe(0)
     expect(computeSceneState(99).progress).toBe(4)
+  })
+
+  it('centers single statues on mobile and separates both statues in Scene 5', () => {
+    const mobile1 = getSceneStatuePositions(computeSceneState(0), true)
+    expect(mobile1.diogenesX).toBe(0)
+    expect(mobile1.finaleScale).toBe(1)
+
+    const mobile3 = getSceneStatuePositions(computeSceneState(2), true)
+    expect(mobile3.socratesX).toBe(0)
+
+    const mobile5 = getSceneStatuePositions(computeSceneState(4), true)
+    expect(mobile5.diogenesX).toBeLessThan(-0.5)
+    expect(mobile5.socratesX).toBeGreaterThan(0.5)
+    expect(mobile5.finaleScale).toBeLessThan(1)
   })
 })

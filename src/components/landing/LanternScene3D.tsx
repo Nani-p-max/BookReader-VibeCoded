@@ -1,14 +1,13 @@
 import { Component, useEffect, useMemo, useRef, useState } from 'react'
 import type { MutableRefObject, ReactNode } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
-import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import * as THREE from 'three'
 import {
   clampCameraAngle,
   computeLanternFlicker,
   computeSceneState,
   DIOGENES_LANTERN_UV,
+  getSceneStatuePositions,
   pointerToCameraAngles,
   STATUE_ASPECT,
   toWebGlUv,
@@ -23,8 +22,6 @@ import {
   STATUE_FRAGMENT_SHADER,
   STATUE_VERTEX_SHADER,
 } from './lanternShader'
-
-gsap.registerPlugin(ScrollTrigger)
 
 export interface LanternScene3DProps {
   ignitionRef: MutableRefObject<number>
@@ -186,7 +183,7 @@ function SceneRig({
       texture.generateMipmaps = true
       texture.minFilter = THREE.LinearMipmapLinearFilter
       texture.magFilter = THREE.LinearFilter
-      texture.anisotropy = 4
+      texture.anisotropy = isCompact ? 1 : 4
       texture.needsUpdate = true
     }
 
@@ -225,7 +222,7 @@ function SceneRig({
     return () => {
       active = false
     }
-  }, [onWebGLFailure])
+  }, [isCompact, onWebGLFailure])
 
   useEffect(() => {
     return () => {
@@ -382,25 +379,31 @@ function SceneRig({
       gridMatRef.current.opacity = 0.045 * (1 - sceneState.oxbloodMix * 0.8)
     }
 
-    // Diogenes mesh framing & visibility across Scenes 1 -> 5
-    const dioX = isCompact ? 0 : sceneState.diogenesX
+    // Diogenes & Socrates framing across Scenes 1 -> 5 (separates cleanly on mobile Scene 5)
+    const {
+      diogenesX: dioX,
+      socratesX: socX,
+      finaleScale,
+    } = getSceneStatuePositions(sceneState, isCompact)
+
     if (diogenesMeshRef.current) {
       diogenesMeshRef.current.position.set(dioX, planeY, 0)
+      diogenesMeshRef.current.scale.set(finaleScale, finaleScale, 1)
       diogenesMeshRef.current.visible = sceneState.diogenesOpacity > 0.005
     }
 
     // Socrates mesh rising in Scene 3 and pairing in Scene 5
-    const socX = isCompact ? 0 : sceneState.socratesX
     const socY = socBaseY - (1 - sceneState.socratesRise) * 0.85
     if (socratesMeshRef.current) {
       socratesMeshRef.current.position.set(socX, socY, 0.02)
+      socratesMeshRef.current.scale.set(finaleScale, finaleScale, 1)
       socratesMeshRef.current.visible = Boolean(socratesTex) && sceneState.socratesOpacity > 0.005
     }
 
     // Lantern halo & volumetric beam stay strictly pinned to Diogenes' raised lantern hand
     // and fade cleanly to 0 during Scenes 2, 3, and 4 so no light cone ever wanders across the screen.
-    const dioLanternX = dioX + lanternLocalOffsetX
-    const dioLanternY = planeY + lanternLocalOffsetY
+    const dioLanternX = dioX + lanternLocalOffsetX * finaleScale
+    const dioLanternY = planeY + lanternLocalOffsetY * finaleScale
     const dioBeamStrength =
       sceneState.diogenesOpacity *
       (1 - sceneState.lanternPush) *
@@ -530,13 +533,15 @@ function SceneRig({
           opacity={1}
         />
       </mesh>
-      <lineSegments
-        position={[0, floorY + 0.004, -1.0]}
-        geometry={floorGridGeometry}
-        renderOrder={-1}
-      >
-        <lineBasicMaterial ref={gridMatRef} color="#ffffff" transparent opacity={0.045} />
-      </lineSegments>
+      {!isCompact && (
+        <lineSegments
+          position={[0, floorY + 0.004, -1.0]}
+          geometry={floorGridGeometry}
+          renderOrder={-1}
+        >
+          <lineBasicMaterial ref={gridMatRef} color="#ffffff" transparent opacity={0.045} />
+        </lineSegments>
+      )}
 
       {/* 3D floating folio slabs in deep background parallax */}
       {!isCompact &&
@@ -606,7 +611,7 @@ function SceneRig({
         rotation={[0.08, 0, -0.34]}
       >
         <mesh position={[0, -1.85, 0]} renderOrder={2}>
-          <coneGeometry args={[1.55, 3.7, 32, 1, true]} />
+          <coneGeometry args={[1.55, 3.7, isCompact ? 18 : 32, 1, true]} />
           <shaderMaterial
             ref={beamMatRef}
             vertexShader={LIGHT_BEAM_VERTEX_SHADER}
@@ -635,7 +640,7 @@ export default function LanternScene3D({
     <WebGLErrorBoundary onError={onWebGLFailure}>
       <div className="lantern-canvas-wrap" aria-hidden="true">
         <Canvas
-          dpr={[1, 2]}
+          dpr={isCompact ? [1, 1.5] : [1, 2]}
           frameloop={isActive ? 'always' : 'never'}
           camera={{
             fov: 35,
@@ -644,7 +649,7 @@ export default function LanternScene3D({
             far: 30,
           }}
           gl={{
-            antialias: true,
+            antialias: !isCompact,
             alpha: false,
             powerPreference: 'high-performance',
             toneMapping: THREE.NeutralToneMapping,

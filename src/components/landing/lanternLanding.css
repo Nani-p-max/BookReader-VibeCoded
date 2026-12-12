@@ -4,8 +4,8 @@
 .lantern-page {
   --bg-black: #000000;
   --ink-primary: #f5f4f0;
-  --ink-secondary: rgba(245, 244, 240, 0.74);
-  --ink-muted: rgba(245, 244, 240, 0.52);
+  --ink-secondary: rgba(245, 244, 240, 0.78);
+  --ink-muted: rgba(245, 244, 240, 0.68);
   --light-core: #ffffff;
   --light-silver: #dce2e8;
   --accent-oxblood: #7a0e16;
@@ -175,6 +175,67 @@
   );
 }
 
+/* Per-scene CSS & reduced-motion fallback figures */
+.lantern-page.is-fallback .lantern-scene-1 {
+  overflow: hidden;
+}
+
+.lantern-page.is-fallback .lantern-scene-1 .lantern-fallback-stage {
+  z-index: 0;
+}
+
+.lantern-inline-figure {
+  position: relative;
+  height: 82svh;
+  aspect-ratio: 576 / 1024;
+  max-width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.lantern-socrates-img {
+  mask-image: linear-gradient(
+    to top,
+    var(--transparent) 0%,
+    var(--mask-solid) 26%,
+    var(--mask-solid) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to top,
+    var(--transparent) 0%,
+    var(--mask-solid) 26%,
+    var(--mask-solid) 100%
+  );
+}
+
+.lantern-inline-dual {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0 clamp(1rem, 4vw, 4rem);
+  overflow: hidden;
+}
+
+.lantern-dual-statue {
+  position: relative;
+  height: 78svh;
+  aspect-ratio: 576 / 1024;
+  max-width: 40vw;
+  display: flex;
+  align-items: flex-end;
+}
+
+.lantern-page.is-fallback .lantern-scene-5-inner {
+  position: relative;
+  z-index: 2;
+}
+
 /* Header */
 .lantern-header {
   position: fixed;
@@ -326,6 +387,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-height: 44px;
   padding: 0.9rem 1.85rem;
   background: var(--ink-primary);
   color: var(--bg-black);
@@ -350,6 +412,7 @@
 
 .lantern-btn-ghost {
   appearance: none;
+  min-height: 44px;
   padding: 0.85rem 1.35rem;
   background: var(--btn-ghost-bg);
   color: var(--ink-primary);
@@ -661,7 +724,8 @@
 
   .lantern-scene-5 {
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    padding-top: 5rem;
   }
 
   .lantern-scene-1-inner,
@@ -675,6 +739,25 @@
     min-height: 44svh;
   }
 
+  .lantern-inline-figure {
+    height: 44svh;
+  }
+
+  .lantern-inline-dual {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    height: 34svh;
+    align-items: flex-end;
+    padding: 0;
+    margin-bottom: 1rem;
+  }
+
+  .lantern-dual-statue {
+    height: 32svh;
+    max-width: 47vw;
+  }
+
   .lantern-copy-col,
   .lantern-keep-col {
     max-width: 100%;
@@ -682,6 +765,10 @@
 
   .lantern-headline {
     font-size: clamp(2.35rem, 10.5vw, 3.3rem);
+  }
+
+  .lantern-word-btn {
+    padding: 0.14em 0.18em;
   }
 
   .lantern-def-popover {
